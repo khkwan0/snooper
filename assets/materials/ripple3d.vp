@@ -1,0 +1,30 @@
+uniform highp mat4 mtx_worldview;
+uniform highp mat4 mtx_proj;
+uniform highp mat4 mtx_normal;
+uniform mediump vec4 uv_scale;
+
+attribute highp vec4 position;
+attribute mediump vec2 texcoord0;
+attribute mediump vec3 normal;
+
+varying highp vec4 var_position;
+varying mediump vec3 var_normal;
+varying mediump vec3 var_local_pos;
+varying mediump float var_time;
+
+void main()
+{
+    float t = uv_scale.x;
+    float wave = sin(position.z * 26.0 + t * 50.0) * 0.04;
+    vec3 scaled_pos = vec3(
+        position.x * (1.0 + wave),
+        position.y * (1.0 + wave),
+        position.z
+    );
+    vec4 p = mtx_worldview * vec4(scaled_pos, 1.0);
+    var_position = p;
+    var_local_pos = position.xyz;
+    var_time = t;
+    var_normal = normalize((mtx_normal * vec4(normal, 0.0)).xyz);
+    gl_Position = mtx_proj * p;
+}

@@ -1,0 +1,1574 @@
+local range_data = require("main.range_data")
+
+local EYE_HEIGHT = 1.7
+local CROUCH_EYE_HEIGHT = 0.95
+local PLAYER_RADIUS = 0.42
+local WALK_SPEED = 6.5
+local CROUCH_SPEED = 3.5
+local SPRINT_SPEED = 10.5
+local JUMP_SPEED = 5.5
+local PLAYER_GRAVITY = 18.0
+local BASE_FOV_DEG = 60.0
+local ZOOM_LEVELS = { 4.0, 8.0, 12.0, 16.0, 24.0 }
+local ZERO_LEVELS = { 50, 100, 200, 300, 400, 500, 650, 800, 1000 }
+local VEL_PRESETS = { 350, 600, 850 }
+
+local RELOAD_DURATION = 3.0
+local MAX_DECALS = 10
+local SPEED_OF_SOUND = 343.2 -- m/s in air at 20 C (293.15 K), 1 atm (101.325 kPa)
+local SETTINGS_PATH = sys.get_save_file("sniper_ballistics_range", "settings")
+
+local RIFLE_BASE_POS = vmath.vector3(0.24, -0.22, -0.58)
+local RIFLE_ADS_POS  = vmath.vector3(0.00, -0.105, -0.32)
+local RIFLE_BASE_ROT = vmath.quat_rotation_y(math.pi * 0.5)
+
+local function set_mouse_locked(self, locked)
+	self.cursor_locked = locked
+	if window and window.set_mouse_lock then
+		window.set_mouse_lock(locked)
+	end
+end
+
+local function clamp(v, lo, hi)
+	if v < lo then return lo end
+	if v > hi then return hi end
+	return v
+end
+
+local function angle_diff(target, current)
+	local d = (target - current) % (2.0 * math.pi)
+	if d > math.pi then d = d - 2.0 * math.pi end
+	return d
+end
+
+local function quat_from_to_safe(from_v, to_v)
+	local dot = vmath.dot(from_v, to_v)
+	if dot < -0.999 then
+		return vmath.quat_rotation_y(math.pi)
+	elseif dot > 0.999 then
+		return vmath.quat()
+	end
+	return vmath.quat_from_to(from_v, to_v)
+end
+
+function init(self)
+	msg.post(".", "acquire_input_focus")
+	msg.post("#camera", "acquire_camera_focus")
+	msg.post("@render:", "use_camera_projection")
+	msg.post("@render:", "clear_color", { color = vmath.vector4(0.55, 0.72, 0.88, 1.0) })
+
+	self.pos = vmath.vector3(0.0, EYE_HEIGHT, 0.0)
+	self.eye_height = EYE_HEIGHT
+	self.vel_y = 0.0
+	self.grounded = true
+
+	self.yaw = 0.0
+	self.pitch = 0.0
+	self.recoil_pitch = 0.0
+	self.death_roll = 0.0
+
+	self.input = {
+		forward = false,
+		backward = false,
+		left = false,
+		right = false,
+		breath = false,
+		crouch = false,
+	}
+
+	self.scoped = false
+	self.ads_blend = 0.0
+	self.zoom_idx = 2 -- 8x
+	self.current_fov = math.rad(BASE_FOV_DEG)
+
+	self.zero_idx = 2 -- 100m
+	self.vel_idx = 2  -- 600 m/s
+
+	self.mag_size = 5
+	self.ammo = self.mag_size
+	self.reloading = false
+	self.reload_timer = 0.0
+	self.fire_cooldown = 0.0
+	self.rifle_kick = 0.0
+
+	self.breath_max = 5.0
+	self.breath_left = self.breath_max
+	self.sway_time = 0.0
+	self.move_speed_ratio = 0.0
+	self.braced = false
+	self.rangefinder_text = "--"
+	self.slowmo_timer = 0.0
+	self.killcam = nil
+	self.killcam_mode_idx = 2 -- 1: HIT ONLY, 2: ALWAYS, 3: NEVER
+
+	self.cursor_locked = false
+	local saved = sys.load(SETTINGS_PATH)
+	self.invert_mouse = (saved and saved.invert_mouse == true) or false
+	self.player_hp = 100
+	self.player_max_hp = 100
+	self.player_dead_timer = 0.0
+	self.death_elapsed = 0.0
+	self.death_style = "kneel_slump"
+	self.death_side = 1.0
+	self.killer = nil
+	self.killer_pos = nil
+	self.dropped_rifle = nil
+	self.last_shot_text = "LAST SHOT: --\nAim at AI enemies (50m..850m) & LMB to fire"
+
+	self.bullets = {}
+	self.trails = {}
+	self.markers = {}
+	self.gibs = {}
+	self.flashes = {}
+	self.smoke = {}
+	self.delayed_sounds = {}
+
+	go.set_position(self.pos)
+	go.set("#camera", "fov", self.current_fov)
+end
+
+local function get_aim_rotation(self)
+	local sway_x = 0.0
+	local sway_y = 0.0
+	if self.scoped then
+		local holding = self.input.breath and self.breath_left > 0.05
+		local base_amp = holding and 0.00025 or (self.braced and 0.00055 or (self.input.crouch and 0.0010 or 0.0018))
+		local amp = base_amp * (1.0 + self.move_speed_ratio * 1.1)
+		sway_x = math.sin(self.sway_time * 1.35) * amp
+		sway_y = math.sin(self.sway_time * 2.55) * amp * 0.7
+	end
+	local q_yaw = vmath.quat_rotation_y(self.yaw + sway_x)
+	local q_pitch = vmath.quat_rotation_x(self.pitch + self.recoil_pitch + sway_y)
+	local q_roll = vmath.quat_rotation_z(self.death_roll or 0.0)
+	return q_yaw * q_pitch * q_roll
+end
+
+local function start_reload(self)
+	if self.reloading or self.ammo >= self.mag_size then
+		return
+	end
+	self.reloading = true
+	self.reload_timer = RELOAD_DURATION
+	self.scoped = false
+	sound.play("#sfx_reload")
+end
+
+local function update_rifle_pose(self)
+	local anim_pos = vmath.vector3(0, 0, self.rifle_kick * 0.08)
+	local anim_rot = vmath.quat_rotation_x(self.rifle_kick * 0.25)
+
+	if self.reloading then
+		local p = 1.0 - (self.reload_timer / RELOAD_DURATION)
+		local tilt = 0.0
+		local roll = 0.0
+		local dip_y = 0.0
+		local pull_z = 0.0
+
+		if p < 0.20 then
+			local k = p / 0.20
+			tilt = -0.42 * k
+			roll = 0.35 * k
+			dip_y = -0.08 * k
+		elseif p < 0.55 then
+			local k = (p - 0.20) / 0.35
+			-- Magazine out & new magazine slam in around k=0.75
+			local bump = math.sin(k * math.pi) * 0.05
+			tilt = -0.42 + bump * 0.8
+			roll = 0.35
+			dip_y = -0.08 - bump
+		elseif p < 0.85 then
+			local k = (p - 0.55) / 0.30
+			-- Bolt pull back and forward
+			local bolt = math.sin(k * math.pi)
+			tilt = -0.42 + 0.15 * k
+			roll = 0.35 * (1.0 - 0.4 * k)
+			dip_y = -0.08 * (1.0 - 0.3 * k)
+			pull_z = 0.07 * bolt
+		else
+			local k = 1.0 - ((p - 0.85) / 0.15)
+			tilt = -0.27 * k
+			roll = 0.21 * k
+			dip_y = -0.056 * k
+		end
+
+		anim_pos = vmath.vector3(-0.04 * (math.abs(roll) / 0.35), dip_y, pull_z)
+		anim_rot = vmath.quat_rotation_z(roll) * vmath.quat_rotation_x(tilt)
+	end
+
+	local base_pos = vmath.lerp(self.ads_blend, RIFLE_BASE_POS, RIFLE_ADS_POS)
+	go.set_position(base_pos + anim_pos, "rifle")
+	go.set_rotation(anim_rot * RIFLE_BASE_ROT, "rifle")
+end
+
+local function spawn_muzzle_flash(self, pos, base_scale)
+	local id = factory.create("#bullet_factory", pos, nil, nil, vmath.vector3(base_scale, base_scale, base_scale))
+	if not id then return end
+	go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(3.0, 2.4, 0.85, 1.0))
+	go.set(msg.url(nil, id, "glow"), "tint", vmath.vector4(1.0, 0.72, 0.22, 0.92))
+	msg.post(msg.url(nil, id, "ripple"), "disable")
+	table.insert(self.flashes, {
+		id = id,
+		base_scale = base_scale,
+		age = 0.0,
+		max_age = 0.09,
+	})
+end
+
+local function update_flashes(self, dt)
+	for i = #self.flashes, 1, -1 do
+		local f = self.flashes[i]
+		f.age = f.age + dt
+		if f.age >= f.max_age then
+			go.delete(f.id, true)
+			table.remove(self.flashes, i)
+		else
+			local s = f.base_scale * (1.0 - f.age / f.max_age)
+			go.set_scale(vmath.vector3(s, s, s), f.id)
+		end
+	end
+end
+
+local function update_delayed_sounds(self, dt)
+	for i = #self.delayed_sounds, 1, -1 do
+		local s = self.delayed_sounds[i]
+		s.traveled = s.traveled + SPEED_OF_SOUND * dt
+		local cur_dist = vmath.length(self.pos - s.pos)
+		if s.traveled >= cur_dist then
+			local gain = clamp(28.0 / math.max(cur_dist, 12.0), 0.12, 0.72)
+			sound.play("#sfx_enemy_fire", { gain = gain })
+			table.remove(self.delayed_sounds, i)
+		end
+	end
+end
+
+local function fire_shot(self)
+	if not range_data.player_alive or self.reloading or self.fire_cooldown > 0.0 then
+		return
+	end
+	if self.ammo <= 0 then
+		self.fire_cooldown = 0.2
+		sound.play("#sfx_dry_fire")
+		return
+	end
+
+	self.ammo = self.ammo - 1
+	self.fire_cooldown = 0.35
+
+	local v0 = VEL_PRESETS[self.vel_idx]
+	local zero_d = ZERO_LEVELS[self.zero_idx]
+
+	-- Exact ballistic elevation angle for zeroing at zero_d
+	local ratio = clamp((range_data.GRAVITY * zero_d) / (v0 * v0), -0.99, 0.99)
+	local theta_zero = 0.5 * math.asin(ratio)
+
+	local aim_rot = get_aim_rotation(self)
+	local los_dir = vmath.normalize(vmath.rotate(aim_rot, vmath.vector3(0, 0, -1)))
+	local right_dir = vmath.normalize(vmath.rotate(aim_rot, vmath.vector3(1, 0, 0)))
+	local up_dir = vmath.normalize(vmath.rotate(aim_rot, vmath.vector3(0, 1, 0)))
+
+	-- Pitch bore upward by theta_zero around camera's local right axis
+	local q_zero = vmath.quat_axis_angle(right_dir, theta_zero)
+	local bore_dir = vmath.normalize(vmath.rotate(q_zero, los_dir))
+
+	local start_pos = self.pos + los_dir * 0.8
+	local launch_dir = bore_dir
+	if not self.scoped then
+		start_pos = self.pos + los_dir * 1.1 + right_dir * 0.18 - up_dir * 0.14
+		local conv_pt = self.pos + bore_dir * math.max(zero_d, 50.0)
+		launch_dir = vmath.normalize(conv_pt - start_pos)
+	end
+	if self.move_speed_ratio > 0.05 then
+		local max_spread = self.move_speed_ratio * (self.scoped and 0.0022 or 0.0055)
+		local sp_yaw = (math.random() - 0.5) * 2.0 * max_spread
+		local sp_pitch = (math.random() - 0.5) * 2.0 * max_spread
+		local q_sp = vmath.quat_axis_angle(up_dir, sp_yaw) * vmath.quat_axis_angle(right_dir, sp_pitch)
+		launch_dir = vmath.normalize(vmath.rotate(q_sp, launch_dir))
+	end
+	local bullet_rot = quat_from_to_safe(vmath.vector3(0, 0, -1), launch_dir)
+	local fov_scale = math.max(1.0, self.current_fov / math.rad(20.0))
+	local bullet_id = factory.create("#bullet_factory", start_pos, bullet_rot, nil, vmath.vector3(0.035 * fov_scale, 0.035 * fov_scale, 1.8 * fov_scale))
+	if not bullet_id then
+		return
+	end
+	go.set(msg.url(nil, bullet_id, "model"), "tint", vmath.vector4(3.0, 3.0, 3.0, 1.0))
+	go.set(msg.url(nil, bullet_id, "glow"), "tint", vmath.vector4(1.0, 0.97, 0.90, 0.70))
+
+	local new_bullet = {
+		id = bullet_id,
+		owner = "player",
+		pos = start_pos,
+		start_pos = start_pos,
+		los_dir = los_dir,
+		vel = launch_dir * v0,
+		age = 0.0,
+		max_age = 6.0,
+		trail_dist = 0.0,
+	}
+	table.insert(self.bullets, new_bullet)
+
+	-- Predict shot path; trigger real-time 3rd-person kill cam based on killcam_mode_idx
+	-- 1: HIT ONLY (default), 2: ALWAYS, 3: NEVER
+	if not self.killcam and self.killcam_mode_idx ~= 3 then
+		local sim_pos = vmath.vector3(start_pos)
+		local sim_vel = vmath.vector3(new_bullet.vel)
+		local wx, wz = range_data.get_wind()
+		local sim_dt = 1.0 / 60.0
+		local hit_kill = nil
+		local first_hit = nil
+		for _ = 1, 360 do
+			local next_vel = vmath.vector3(
+				sim_vel.x + (wx - sim_vel.x * 0.0005) * range_data.WIND_DRIFT_COEFF * sim_dt,
+				sim_vel.y - range_data.GRAVITY * sim_dt,
+				sim_vel.z + (wz - sim_vel.z * 0.0005) * range_data.WIND_DRIFT_COEFF * sim_dt
+			)
+			local next_pos = sim_pos + (sim_vel + next_vel) * 0.5 * sim_dt
+			local env_hit = range_data.check_environment_hit(sim_pos, next_pos)
+			if env_hit then
+				first_hit = { pos = env_hit.pos }
+				break
+			end
+			for _, e in ipairs(range_data.ENEMIES) do
+				if e.alive and not e.is_decoy then
+					local to_e = vmath.vector3(e.x, e.y + 0.1, e.z) - sim_pos
+					local seg = next_pos - sim_pos
+					local seg_len = vmath.length(seg)
+					if seg_len > 0.001 then
+						local seg_dir = seg / seg_len
+						local proj = clamp(vmath.dot(to_e, seg_dir), 0.0, seg_len)
+						local cp = sim_pos + seg_dir * proj
+						local dx = math.abs(cp.x - e.x)
+						local dz = math.abs(cp.z - e.z)
+						local dy = cp.y - e.y
+						if dx <= 0.42 and dz <= 0.45 and dy >= -1.35 and dy <= 0.90 then
+							local is_hs = dy >= 0.42
+							local dmg = is_hs and 100 or 50
+							first_hit = { pos = cp }
+							if e.hp <= dmg then
+								hit_kill = { pos = cp, is_hs = is_hs }
+							end
+							break
+						end
+					end
+				end
+			end
+			if hit_kill or first_hit then break end
+			sim_pos = next_pos
+			sim_vel = next_vel
+		end
+		local kc_target = nil
+		if self.killcam_mode_idx == 1 and hit_kill then
+			kc_target = hit_kill.pos
+		elseif self.killcam_mode_idx == 2 then
+			kc_target = (hit_kill and hit_kill.pos) or (first_hit and first_hit.pos)
+		end
+		if kc_target and math.abs(kc_target.x) <= 32.0 and kc_target.y <= 18.0 and kc_target.z >= -970.0 then
+			self.scoped = false
+			self.ads_blend = 0.0
+			local dir = vmath.normalize(kc_target - start_pos)
+			local side = vmath.normalize(vmath.cross(dir, vmath.vector3(0, 1, 0)))
+			-- Hide tracer dot/glow/ripple on the live bullet and spawn a spinning 3D copper rifle bullet
+			msg.post(msg.url(nil, bullet_id, "model"), "disable")
+			msg.post(msg.url(nil, bullet_id, "glow"), "disable")
+			msg.post(msg.url(nil, bullet_id, "ripple"), "disable")
+			local kc_bid = factory.create("#kc_bullet_factory", start_pos, bullet_rot, nil, vmath.vector3(0.38, 0.38, 0.52))
+			self.killcam = {
+				bullet = new_bullet,
+				kc_bullet_id = kc_bid,
+				spin = 0.0,
+				muzzle_pos = vmath.vector3(start_pos),
+				target_pos = kc_target,
+				last_bpos = vmath.vector3(start_pos),
+				dir = dir,
+				side = side,
+				elapsed = 0.0,
+				impact = false,
+				hold = 0.0,
+				cam_stopped = false,
+				stop_cam_pos = nil,
+				saved_pos = vmath.vector3(self.pos),
+				saved_fov = self.current_fov,
+			}
+		end
+	end
+
+	-- Recoil kick
+	range_data.player_has_fired = true
+	range_data.stats.shots_fired = range_data.stats.shots_fired + 1
+	self.recoil_pitch = self.recoil_pitch + (self.scoped and 0.008 or 0.018)
+	self.rifle_kick = 1.0
+	if not self.scoped then
+		spawn_muzzle_flash(self, start_pos, 0.22)
+	end
+	sound.play("#sfx_fire")
+end
+
+local function spawn_gibs(self, pos, floor_y)
+	for i = 1, 26 do
+		local sx = 0.05 + math.random() * 0.10
+		local sy = 0.04 + math.random() * 0.09
+		local sz = 0.05 + math.random() * 0.10
+		local start_p = pos + vmath.vector3((math.random() - 0.5) * 0.25, (math.random() - 0.5) * 0.20, (math.random() - 0.5) * 0.25)
+		local id = factory.create("#gib_factory", start_p, nil, nil, vmath.vector3(sx, sy, sz))
+		if id then
+			local is_helmet = (i <= 5)
+			local col = is_helmet
+				and vmath.vector4(0.92, 0.28, 0.16, 1.0)
+				or vmath.vector4(0.55 + math.random() * 0.35, 0.05 + math.random() * 0.10, 0.05 + math.random() * 0.08, 1.0)
+			go.set(msg.url(nil, id, "model"), "tint", col)
+			table.insert(self.gibs, {
+				id = id,
+				pos = start_p,
+				vel = vmath.vector3((math.random() - 0.5) * 9.0, 2.0 + math.random() * 6.0, (math.random() - 0.5) * 9.0),
+				spin = vmath.vector3((math.random() - 0.5) * 14.0, (math.random() - 0.5) * 14.0, (math.random() - 0.5) * 14.0),
+				rot_angles = vmath.vector3(0, 0, 0),
+				floor_y = floor_y or 0.0,
+				age = 0.0,
+				max_age = 3.5,
+			})
+		end
+	end
+end
+
+local function update_gibs(self, dt)
+	for i = #self.gibs, 1, -1 do
+		local g = self.gibs[i]
+		g.age = g.age + dt
+		if g.age >= g.max_age then
+			go.delete(g.id, true)
+			table.remove(self.gibs, i)
+		else
+			g.vel.y = g.vel.y - range_data.GRAVITY * dt
+			g.pos = g.pos + g.vel * dt
+			if g.pos.y <= g.floor_y + 0.05 then
+				g.pos.y = g.floor_y + 0.05
+				g.vel.y = math.abs(g.vel.y) * 0.32
+				g.vel.x = g.vel.x * 0.65
+				g.vel.z = g.vel.z * 0.65
+				g.spin = g.spin * 0.5
+			end
+			g.rot_angles = g.rot_angles + g.spin * dt
+			local r = vmath.quat_rotation_x(g.rot_angles.x) * vmath.quat_rotation_y(g.rot_angles.y) * vmath.quat_rotation_z(g.rot_angles.z)
+			go.set_position(g.pos, g.id)
+			go.set_rotation(r, g.id)
+		end
+	end
+end
+
+local function spawn_smoke_puff(self, pos, normal)
+	local n = normal or vmath.vector3(0, 1, 0)
+	local wx, wz = range_data.get_wind()
+	for i = 1, 6 do
+		local base_s = 0.14 + math.random() * 0.14
+		local offset = n * (0.08 + math.random() * 0.15)
+			+ vmath.vector3((math.random() - 0.5) * 0.22, (math.random() - 0.5) * 0.18, (math.random() - 0.5) * 0.22)
+		local id = factory.create("#bullet_factory", pos + offset, nil, nil, vmath.vector3(base_s, base_s, base_s))
+		if id then
+			local shade = 0.62 + math.random() * 0.22
+			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(shade, shade, shade * 0.98, 0.72))
+			msg.post(msg.url(nil, id, "glow"), "disable")
+			msg.post(msg.url(nil, id, "ripple"), "disable")
+			table.insert(self.smoke, {
+				id = id,
+				pos = pos + offset,
+				vel = n * (0.6 + math.random() * 0.9)
+					+ vmath.vector3((math.random() - 0.5) * 0.8 + wx * 0.08, 0.45 + math.random() * 0.6, (math.random() - 0.5) * 0.8 + wz * 0.08),
+				base_scale = base_s,
+				age = 0.0,
+				max_age = 0.9 + math.random() * 0.5,
+			})
+		end
+	end
+end
+
+local function update_smoke(self, dt)
+	for i = #self.smoke, 1, -1 do
+		local sm = self.smoke[i]
+		sm.age = sm.age + dt
+		if sm.age >= sm.max_age then
+			go.delete(sm.id, true)
+			table.remove(self.smoke, i)
+		else
+			local t = sm.age / sm.max_age
+			sm.pos = sm.pos + sm.vel * dt
+			sm.vel = sm.vel * math.exp(-2.2 * dt)
+			local s = sm.base_scale * (1.0 + t * 2.8) * (1.0 - t * 0.35)
+			go.set_position(sm.pos, sm.id)
+			go.set_scale(vmath.vector3(s, s, s), sm.id)
+			local fade = (1.0 - t) * 0.65
+			go.set(msg.url(nil, sm.id, "model"), "tint", vmath.vector4(0.70, 0.70, 0.68, fade))
+		end
+	end
+end
+
+local function spawn_decal(self, pos, normal)
+	local n = normal or vmath.vector3(0, 0, 1)
+	local rot = quat_from_to_safe(vmath.vector3(0, 0, 1), n)
+	local decal_pos = pos + n * 0.004
+	local decal_scale = vmath.vector3(0.22, 0.22, 1.0)
+	local id = factory.create("#marker_factory", decal_pos, rot, nil, decal_scale)
+	go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(0.88, 0.90, 0.92, 1.0))
+	table.insert(self.markers, id)
+	while #self.markers > MAX_DECALS do
+		local old = table.remove(self.markers, 1)
+		if old then
+			go.delete(old, true)
+		end
+	end
+end
+
+local function spawn_enemy_bullet(self, shot)
+	local start_pos = vmath.vector3(shot.x, shot.y, shot.z)
+	local aim_drop_y = self.input.crouch and 0.20 or 0.35
+	local target_pos = vmath.vector3(self.pos.x, self.pos.y - aim_drop_y, self.pos.z)
+	local to_player = target_pos - start_pos
+	local dist = vmath.length(to_player)
+	if dist < 1.0 then return end
+
+	-- Instant muzzle flash (light speed)
+	local flash_scale = 0.38 + math.min(0.65, dist * 0.0008)
+	spawn_muzzle_flash(self, start_pos, flash_scale)
+
+	-- Queue gunfire sound propagating through air at 343.2 m/s (20 C, 1 atm)
+	table.insert(self.delayed_sounds, {
+		pos = start_pos,
+		traveled = 0.0,
+	})
+
+	local v0 = 480.0
+	local flight_t = dist / v0
+	local wx, wz = range_data.get_wind()
+	-- Compensate for 85% of wind drift like a trained sniper
+	local comp_x = -0.5 * (wx * range_data.WIND_DRIFT_COEFF) * flight_t * flight_t * 0.85
+	local comp_z = -0.5 * (wz * range_data.WIND_DRIFT_COEFF) * flight_t * flight_t * 0.85
+	local compensated_target = target_pos + vmath.vector3(comp_x, 0.0, comp_z)
+	local los_dir = vmath.normalize(compensated_target - start_pos)
+	local right_dir = vmath.normalize(vmath.cross(los_dir, vmath.vector3(0, 1, 0)))
+	local up_dir = vmath.cross(right_dir, los_dir)
+
+	-- Exact ballistic elevation + tight sniper dispersion (~2.4 MOA)
+	local ratio = clamp((range_data.GRAVITY * dist) / (v0 * v0), -0.99, 0.99)
+	local theta_zero = 0.5 * math.asin(ratio)
+	local spread_yaw = (math.random() - 0.5) * 0.0014
+	local spread_pitch = (math.random() - 0.5) * 0.0014
+	local q_elev = vmath.quat_axis_angle(right_dir, theta_zero + spread_pitch)
+	local q_yaw = vmath.quat_axis_angle(up_dir, spread_yaw)
+	local launch_dir = vmath.normalize(vmath.rotate(q_yaw * q_elev, los_dir))
+
+	local bullet_rot = quat_from_to_safe(vmath.vector3(0, 0, -1), launch_dir)
+	local fov_scale = math.max(1.0, self.current_fov / math.rad(20.0))
+	local bullet_id = factory.create("#bullet_factory", start_pos, bullet_rot, nil, vmath.vector3(0.04 * fov_scale, 0.04 * fov_scale, 1.8 * fov_scale))
+	if not bullet_id then return end
+
+	go.set(msg.url(nil, bullet_id, "model"), "tint", vmath.vector4(3.0, 0.4, 0.2, 1.0))
+	go.set(msg.url(nil, bullet_id, "glow"), "tint", vmath.vector4(1.0, 0.25, 0.15, 0.70))
+
+	table.insert(self.bullets, {
+		id = bullet_id,
+		owner = "enemy",
+		enemy_name = shot.dist_name,
+		enemy = shot.enemy,
+		pos = start_pos,
+		start_pos = start_pos,
+		los_dir = los_dir,
+		vel = launch_dir * v0,
+		age = 0.0,
+		max_age = 6.0,
+		trail_dist = 0.0,
+		whizzed = false,
+	})
+end
+
+local function point_to_segment_dist_sq(p, a, b)
+	local ab = b - a
+	local len2 = vmath.length_sqr(ab)
+	if len2 < 1e-8 then
+		return vmath.length_sqr(p - a)
+	end
+	local t = clamp(vmath.dot(p - a, ab) / len2, 0.0, 1.0)
+	local closest = a + ab * t
+	return vmath.length_sqr(p - closest)
+end
+
+local function check_aabb_segment(p0, p1, min_b, max_b)
+	local d = p1 - p0
+	local tmin, tmax = 0.0, 1.0
+	local axes = { "x", "y", "z" }
+	for _, a in ipairs(axes) do
+		local da = d[a]
+		local p0a = p0[a]
+		if math.abs(da) < 1e-8 then
+			if p0a < min_b[a] or p0a > max_b[a] then return nil end
+		else
+			local inv = 1.0 / da
+			local t1 = (min_b[a] - p0a) * inv
+			local t2 = (max_b[a] - p0a) * inv
+			if t1 > t2 then t1, t2 = t2, t1 end
+			if t1 > tmin then tmin = t1 end
+			if t2 < tmax then tmax = t2 end
+			if tmin > tmax then return nil end
+		end
+	end
+	return tmin
+end
+
+local function check_player_hit(self, p0, p1)
+	if not range_data.player_alive then return nil end
+	local d = p1 - p0
+	local best_t = 2.0
+	local best_hit = nil
+
+	-- Head AABB around eye level
+	local head_min = vmath.vector3(self.pos.x - 0.20, self.pos.y - 0.25, self.pos.z - 0.20)
+	local head_max = vmath.vector3(self.pos.x + 0.20, self.pos.y + 0.15, self.pos.z + 0.20)
+	local ht = check_aabb_segment(p0, p1, head_min, head_max)
+	if ht and ht < best_t then
+		best_t = ht
+		best_hit = { pos = p0 + d * ht, kind = "player", is_headshot = true, t = ht }
+	end
+
+	-- Body AABB below head
+	local body_min = vmath.vector3(self.pos.x - 0.35, 0.0, self.pos.z - 0.35)
+	local body_max = vmath.vector3(self.pos.x + 0.35, self.pos.y - 0.25, self.pos.z + 0.35)
+	local bt = check_aabb_segment(p0, p1, body_min, body_max)
+	if bt and bt < best_t then
+		best_t = bt
+		best_hit = { pos = p0 + d * bt, kind = "player", is_headshot = false, t = bt }
+	end
+
+	return best_hit
+end
+
+local function update_bullets(self, dt)
+	for _, shot in ipairs(range_data.pending_enemy_shots) do
+		spawn_enemy_bullet(self, shot)
+	end
+	range_data.pending_enemy_shots = {}
+
+	local sub_steps = 12
+	local sub_dt = dt / sub_steps
+	local wx, wz = range_data.get_wind()
+
+	for i = #self.bullets, 1, -1 do
+		local b = self.bullets[i]
+		local hit = nil
+
+		for _ = 1, sub_steps do
+			local prev_pos = b.pos
+			b.vel.y = b.vel.y - range_data.GRAVITY * sub_dt
+			b.vel.x = b.vel.x + wx * range_data.WIND_DRIFT_COEFF * sub_dt
+			b.vel.z = b.vel.z + wz * range_data.WIND_DRIFT_COEFF * sub_dt
+			local next_pos = prev_pos + b.vel * sub_dt
+			b.age = b.age + sub_dt
+			b.trail_dist = b.trail_dist + vmath.length(next_pos - prev_pos)
+
+			if b.trail_dist >= 24.0 and not (self.killcam and self.killcam.bullet == b) then
+				b.trail_dist = 0.0
+				local dist_from_cam = vmath.length(next_pos - self.pos)
+				local fov_scale = math.max(1.0, self.current_fov / math.rad(20.0))
+				local ts = (0.035 + dist_from_cam * 0.00022) * fov_scale
+					local tid = factory.create("#bullet_factory", next_pos, nil, nil, vmath.vector3(ts, ts, ts))
+				if tid then
+					if b.owner == "enemy" then
+						go.set(msg.url(nil, tid, "model"), "tint", vmath.vector4(2.4, 0.45, 0.25, 1.0))
+						go.set(msg.url(nil, tid, "glow"), "tint", vmath.vector4(1.0, 0.25, 0.15, 0.35))
+					else
+						go.set(msg.url(nil, tid, "model"), "tint", vmath.vector4(2.2, 2.2, 2.2, 1.0))
+						go.set(msg.url(nil, tid, "glow"), "tint", vmath.vector4(1.0, 0.97, 0.92, 0.35))
+					end
+					msg.post(msg.url(nil, tid, "ripple"), "disable")
+					table.insert(self.trails, {
+						id = tid,
+						base_scale = ts,
+						age = 0.0,
+						max_age = 0.45,
+					})
+				end
+			end
+
+			if b.owner == "enemy" then
+				local p_hit = check_player_hit(self, prev_pos, next_pos)
+				local env_hit = range_data.check_environment_hit(prev_pos, next_pos)
+				if p_hit and (not env_hit or p_hit.t <= env_hit.t) then
+					hit = p_hit
+				else
+					hit = env_hit
+				end
+			else
+				hit = range_data.check_segment_hit(prev_pos, next_pos)
+			end
+			if hit then
+				b.pos = hit.pos
+				break
+			end
+			if b.owner == "enemy" and not b.whizzed then
+				if point_to_segment_dist_sq(self.pos, prev_pos, next_pos) <= (6.5 * 6.5) then
+					b.whizzed = true
+					sound.play("#sfx_whiz", { gain = 1.0 })
+				end
+			end
+			b.pos = next_pos
+		end
+
+		if hit then
+			local dist = vmath.length(hit.pos - b.start_pos)
+			-- Compare hit Y against un-zeroed straight line of sight at this horizontal distance
+			local los_proj = vmath.dot(hit.pos - b.start_pos, b.los_dir)
+			local los_point = b.start_pos + b.los_dir * los_proj
+			local drop_from_los = los_point.y - hit.pos.y
+
+			if hit.kind == "player" then
+				local dmg = hit.is_headshot and 75 or 25
+				self.player_hp = math.max(0, self.player_hp - dmg)
+				self.recoil_pitch = self.recoil_pitch + (hit.is_headshot and 0.045 or 0.025)
+				sound.play("#sfx_hit_ground", { gain = hit.is_headshot and 1.0 or 0.85 })
+				if self.player_hp <= 0 then
+					range_data.player_alive = false
+					self.scoped = false
+					self.player_dead_timer = 3.2
+					self.death_elapsed = 0.0
+					self.death_style = (math.random() < 0.5) and "kneel_slump" or "back"
+					self.death_side = (math.random() < 0.5) and 1.0 or -1.0
+					self.killer = b.enemy
+					self.killer_pos = b.start_pos
+					-- Detach and drop rifle onto the ground
+					msg.post("rifle", "enable")
+					go.set_parent("rifle", nil, true)
+					local r_pos = go.get_world_position("rifle")
+					local r_rot = go.get_world_rotation("rifle")
+					local cam_right = vmath.rotate(get_aim_rotation(self), vmath.vector3(1, 0, 0))
+					self.dropped_rifle = {
+						pos = r_pos,
+						rot = r_rot,
+						vel = cam_right * (self.death_side * 1.1) + vmath.vector3(0, 1.4, 0),
+						settled = false,
+					}
+					self.last_shot_text = string.format(
+						"%s BY %s ENEMY!\nRespawning in 3.2s...",
+						hit.is_headshot and "HEADSHOTTED" or "DOWNED",
+						b.enemy_name or "?"
+					)
+				else
+					self.last_shot_text = string.format(
+						"%s BY %s ENEMY! (-%d HP)\nHP: %d/%d",
+						hit.is_headshot and "HEADSHOT" or "HIT",
+						b.enemy_name or "?",
+						dmg,
+						self.player_hp,
+						self.player_max_hp
+					)
+				end
+			elseif hit.kind == "enemy" then
+				if hit.enemy.is_target then
+					local rx = hit.pos.x - hit.enemy.x
+					local ry = hit.pos.y - hit.enemy.y
+					local r = math.sqrt(rx * rx + ry * ry)
+					local pts, ring_label
+					local is_bull = false
+					if r <= 0.24 then
+						pts, ring_label, is_bull = 100, "BULLSEYE!", true
+					elseif r <= 0.48 then
+						pts, ring_label = 50, "INNER RING"
+					elseif r <= 0.74 then
+						pts, ring_label = 25, "MID RING"
+					else
+						pts, ring_label = 10, "OUTER RING"
+					end
+					self.last_shot_text = string.format(
+						"%s [%s] +%d pts\nDist: %.1f m  |  From center: %.2f m",
+						ring_label,
+						hit.enemy.name,
+						pts,
+						dist,
+						r
+					)
+					spawn_decal(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.05), vmath.vector3(0, 0, 1))
+					spawn_smoke_puff(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.06), vmath.vector3(0, 0, 1))
+					if is_bull then
+						hit.enemy.alive = false
+						spawn_gibs(self, hit.pos, hit.enemy.base_y)
+						sound.play("#sfx_hit_bullseye")
+					else
+						sound.play("#sfx_hit_target")
+					end
+					if self.killcam and self.killcam.bullet == b then
+						self.killcam.impact = true
+						self.killcam.target_pos = hit.pos
+						self.killcam.last_bpos = hit.pos
+						self.killcam.impact_normal = vmath.vector3(0, 0, 1)
+					end
+				elseif hit.enemy.alive then
+					local killed = range_data.on_enemy_hit(hit.enemy, hit.is_headshot)
+					if hit.enemy.is_decoy then
+						range_data.stats.decoys_hit = range_data.stats.decoys_hit + 1
+						self.last_shot_text = string.format(
+							"DECOY HIT! [%s]\nPosition revealed! Real sniper alerted.",
+							hit.enemy.name
+						)
+						range_data.alert_nearby_enemies(hit.pos, 300.0)
+					else
+						range_data.stats.hits = range_data.stats.hits + 1
+						range_data.stats.total_hit_dist = range_data.stats.total_hit_dist + dist
+						if hit.is_headshot then
+							range_data.stats.headshots = range_data.stats.headshots + 1
+							if dist > range_data.stats.longest_headshot then
+								range_data.stats.longest_headshot = dist
+							end
+						end
+						-- Trigger bullet-follow kill cam (starts slow, gradually speeds up)
+						local remaining = 0
+						for _, en in ipairs(range_data.ENEMIES) do
+							if en.alive and not en.is_decoy then remaining = remaining + 1 end
+						end
+						if self.killcam and self.killcam.bullet == b then
+							if killed then
+								self.killcam.impact = true
+								self.killcam.target_pos = hit.pos
+								self.killcam.last_bpos = hit.pos
+							else
+								self.killcam.miss = true
+							end
+						end
+						local status = killed and "ELIMINATED" or string.format("HP: %d/%d", hit.enemy.hp, hit.enemy.max_hp)
+						local acc = range_data.stats.shots_fired > 0 and (range_data.stats.hits / range_data.stats.shots_fired * 100.0) or 0.0
+						if remaining == 0 and killed then
+							self.last_shot_text = string.format(
+								"LEVEL %d CLEAR!  Time: %.1fs\nShots: %d | Acc: %.0f%% | HS: %d | Longest: %.0fm",
+								range_data.level,
+								range_data.stats.level_time,
+								range_data.stats.shots_fired,
+								acc,
+								range_data.stats.headshots,
+								range_data.stats.longest_headshot
+							)
+						else
+							self.last_shot_text = string.format(
+								"%s [%s ENEMY - %s]\nDist: %.1f m  |  Flight: %.3f s\nDrop vs LOS: %.2f m",
+								hit.is_headshot and "HEADSHOT!" or "BODY HIT",
+								hit.enemy.name,
+								status,
+								dist,
+								b.age,
+								drop_from_los
+							)
+						end
+					end
+					if hit.is_headshot then
+						spawn_gibs(self, hit.pos, hit.enemy.base_y)
+					end
+					sound.play(hit.is_headshot and "#sfx_hit_bullseye" or "#sfx_hit_target")
+				end
+			elseif b.owner == "player" then
+				range_data.alert_nearby_enemies(hit.pos, 18.0)
+				if self.killcam and self.killcam.bullet == b then
+					self.killcam.impact = true
+					self.killcam.target_pos = hit.pos
+					self.killcam.last_bpos = hit.pos
+					self.killcam.impact_normal = hit.normal and vmath.vector3(hit.normal) or (-self.killcam.dir)
+				end
+				local label = (hit.kind == "wall") and "WALL IMPACT" or "GROUND IMPACT"
+				self.last_shot_text = string.format(
+					"%s\nDist: %.1f m  |  Flight: %.3f s\nDrop vs LOS: %.2f m",
+					label,
+					dist,
+					b.age,
+					drop_from_los
+				)
+				spawn_decal(self, hit.pos, hit.normal)
+				spawn_smoke_puff(self, hit.pos, hit.normal)
+				local gain = clamp(18.0 / math.max(dist, 6.0), 0.15, 0.85)
+				sound.play(hit.kind == "wall" and "#sfx_hit_wall" or "#sfx_hit_ground", { gain = gain })
+			else
+				spawn_decal(self, hit.pos, hit.normal)
+				local dist_to_player = vmath.length(hit.pos - self.pos)
+				local gain = clamp(18.0 / math.max(dist_to_player, 6.0), 0.15, 0.90)
+				sound.play(hit.kind == "wall" and "#sfx_hit_wall" or "#sfx_hit_ground", { gain = gain })
+			end
+
+			go.delete(b.id)
+			table.remove(self.bullets, i)
+		elseif b.age >= b.max_age then
+			if self.killcam and self.killcam.bullet == b then
+				self.killcam.miss = true
+			end
+			go.delete(b.id)
+			table.remove(self.bullets, i)
+		else
+			go.set_position(b.pos, b.id)
+			local dist_from_cam = vmath.length(b.pos - self.pos)
+			local fov_scale = math.max(1.0, self.current_fov / math.rad(20.0))
+			local thick = (0.035 + dist_from_cam * 0.00045) * fov_scale
+			local len = (1.8 + dist_from_cam * 0.014) * math.min(2.0, fov_scale)
+			go.set_scale(vmath.vector3(thick, thick, len), b.id)
+			go.set(msg.url(nil, b.id, "ripple"), "uv_scale", vmath.vector4(b.age, 1.0, 0.0, 0.0))
+			if vmath.length_sqr(b.vel) > 0.001 then
+				local dir = vmath.normalize(b.vel)
+				go.set_rotation(quat_from_to_safe(vmath.vector3(0, 0, -1), dir), b.id)
+			end
+		end
+	end
+
+	-- Update fading tracer arc trail
+	for i = #self.trails, 1, -1 do
+		local tr = self.trails[i]
+		tr.age = tr.age + dt
+		if tr.age >= tr.max_age then
+			go.delete(tr.id)
+			table.remove(self.trails, i)
+		else
+			local frac = 1.0 - (tr.age / tr.max_age)
+			local s = tr.base_scale * frac
+			go.set_scale(vmath.vector3(s, s, s), tr.id)
+		end
+	end
+end
+
+function update(self, dt)
+	if dt > 0.05 then dt = 0.05 end
+
+	-- Real-time predictive 3rd-person kill cam:
+	-- Really slow time, pauses world/enemies/player, exits immediately on miss
+	if self.killcam then
+		range_data.killcam_active = true
+		local kc = self.killcam
+		if kc.miss then
+			if kc.kc_bullet_id then go.delete(kc.kc_bullet_id, true) end
+			go.set_position(kc.saved_pos)
+			go.set("#camera", "fov", kc.saved_fov)
+			range_data.killcam_active = false
+			self.killcam = nil
+			return
+		end
+		kc.elapsed = kc.elapsed + dt
+		local speed_scale
+		if kc.realtime then
+			speed_scale = 1.0
+		elseif kc.manual_scale ~= nil then
+			speed_scale = kc.manual_scale
+		else
+			speed_scale = (kc.elapsed < 2.0 and 0.002 or math.min(0.06, 0.002 + (kc.elapsed - 2.0) * 0.015))
+		end
+		kc.current_speed = speed_scale
+		local scaled_dt = dt * speed_scale
+
+		if not kc.impact then
+			update_bullets(self, scaled_dt)
+			if kc.bullet and kc.bullet.pos then
+				kc.last_bpos = vmath.vector3(kc.bullet.pos)
+				-- Hidden out-of-bounds sky/field collision zone: abort kill cam immediately if bullet leaves play area
+				local bp = kc.last_bpos
+				if math.abs(bp.x) > 32.0 or bp.y > 18.0 or bp.z < -970.0 or bp.z > 20.0 then
+					kc.miss = true
+				end
+			end
+			if kc.miss then
+				go.set_position(kc.saved_pos)
+				go.set("#camera", "fov", kc.saved_fov)
+				range_data.killcam_active = false
+				self.killcam = nil
+				return
+			end
+		else
+			kc.hold = kc.hold + dt
+			-- Continue fading out tracer trail dots during the impact linger
+			for i = #self.trails, 1, -1 do
+				local tr = self.trails[i]
+				tr.age = tr.age + dt
+				if tr.age >= tr.max_age then
+					go.delete(tr.id)
+					table.remove(self.trails, i)
+				else
+					local frac = 1.0 - (tr.age / tr.max_age)
+					local s = tr.base_scale * frac
+					go.set_scale(vmath.vector3(s, s, s), tr.id)
+				end
+			end
+		end
+
+		local bpos = kc.last_bpos
+		if kc.kc_bullet_id then
+			if not kc.impact then
+				-- Realistic 1:9.75" barrel twist rate (0.24765 m/rev) scaled by slow-mo dt
+				-- Cap per-frame rotation below 0.35 rad (~20 deg) to prevent 6-groove wagon-wheel strobing
+				local v0 = (kc.bullet and vmath.length(kc.bullet.vel)) or VEL_PRESETS[self.vel_idx]
+				local spin_rate = (v0 / 0.24765) * 2.0 * math.pi
+				local dspin = spin_rate * scaled_dt
+				if dspin > 0.35 then dspin = 0.22 end
+				kc.spin = kc.spin + dspin
+				local fdir = (kc.bullet and vmath.length_sqr(kc.bullet.vel) > 0.001) and vmath.normalize(kc.bullet.vel) or kc.dir
+				local base_rot = quat_from_to_safe(vmath.vector3(0, 0, -1), fdir)
+				go.set_position(bpos, kc.kc_bullet_id)
+				go.set_rotation(base_rot * vmath.quat_rotation_z(kc.spin), kc.kc_bullet_id)
+				go.set(msg.url(nil, kc.kc_bullet_id, "shockwave"), "uv_scale", vmath.vector4(kc.elapsed * 2.5, 1.0, 0.0, 0.0))
+			else
+				msg.post(kc.kc_bullet_id, "disable")
+			end
+		end
+		local dist_to_target = vmath.length(kc.target_pos - bpos)
+		local cam_pos
+		local look_at
+		if kc.elapsed < 2.0 and not kc.impact then
+			-- Start in front of the muzzle, slightly askew of the barrel; stay stationary for 2s and track the bullet
+			if not kc.muzzle_cam_pos then
+				kc.muzzle_cam_pos = kc.muzzle_pos + kc.dir * 2.2 + kc.side * 0.65 + vmath.vector3(0, 0.22, 0)
+			end
+			cam_pos = kc.muzzle_cam_pos
+			look_at = bpos
+		elseif not kc.cam_stopped and dist_to_target > 22.0 and not kc.impact then
+			-- Travel with the live bullet, orbiting via mouse while always looking at the bullet
+			local q_orb = vmath.quat_rotation_y(kc.orbit_yaw or 0.0) * vmath.quat_rotation_x(kc.orbit_pitch or 0.0)
+			local dist_mult = kc.orbit_dist or 1.0
+			local base_off = (-kc.dir * 3.8 + kc.side * 1.1 + vmath.vector3(0, 0.35, 0)) * dist_mult
+			cam_pos = bpos + vmath.rotate(q_orb, base_off)
+			look_at = bpos
+		else
+			-- Stop camera near target, automatically reset orbit controls, and track the bullet into impact
+			if not kc.cam_stopped then
+				kc.cam_stopped = true
+				kc.orbit_yaw = 0.0
+				kc.orbit_pitch = 0.0
+				kc.orbit_dist = 1.0
+				kc.stop_cam_pos = kc.last_cam_pos or (bpos - kc.dir * 3.8 + kc.side * 1.1 + vmath.vector3(0, 0.35, 0))
+			end
+			if kc.impact then
+				-- Stay just off the orthogonal vector (surface normal) of the decal so it's never occluded
+				local n = kc.impact_normal or (-kc.dir)
+				local ref = (math.abs(n.y) < 0.9) and vmath.vector3(0, 1, 0) or vmath.vector3(1, 0, 0)
+				local tangent = vmath.normalize(vmath.cross(n, ref))
+				local up_bias = (math.abs(n.y) < 0.9) and vmath.vector3(0, 0.25, 0) or vmath.vector3(0, 0.0, 0)
+				local desired = kc.target_pos + n * 1.6 + tangent * 2.0 + up_bias
+				local occ = range_data.check_environment_hit(kc.target_pos + n * 0.12, desired)
+				local close_pos = occ and (occ.pos - vmath.normalize(desired - kc.target_pos) * 0.25) or desired
+				local t = clamp(kc.hold / 0.6, 0.0, 1.0)
+				cam_pos = vmath.lerp(t, kc.stop_cam_pos, close_pos)
+			else
+				cam_pos = kc.stop_cam_pos
+			end
+			look_at = kc.impact and kc.target_pos or bpos
+		end
+
+		-- Never clip through ground or walls: contour above terrain and pull in front of occluders
+		local ground_floor = range_data.get_terrain_y(cam_pos.x, cam_pos.z) + 0.35
+		if cam_pos.y < ground_floor then
+			cam_pos = vmath.vector3(cam_pos.x, ground_floor, cam_pos.z)
+		end
+		if not kc.impact then
+			local cam_ray = cam_pos - look_at
+			if vmath.length_sqr(cam_ray) > 0.04 then
+				local occ = range_data.check_environment_hit(look_at, cam_pos)
+				if occ then
+					cam_pos = occ.pos - vmath.normalize(cam_ray) * 0.25
+				end
+			end
+		end
+
+		local look_dir = vmath.normalize(look_at - cam_pos)
+		local q_yaw = vmath.quat_rotation_y(math.atan2(-look_dir.x, -look_dir.z))
+		local horiz = math.sqrt(look_dir.x * look_dir.x + look_dir.z * look_dir.z)
+		local q_pitch = vmath.quat_rotation_x(math.atan2(look_dir.y, horiz))
+		kc.last_cam_pos = vmath.vector3(cam_pos)
+		go.set_position(cam_pos)
+		go.set_rotation(q_yaw * q_pitch)
+		go.set("#camera", "fov", math.rad(42.0))
+		msg.post("rifle", "disable")
+		local _, _, _, wind_label = range_data.get_wind()
+		msg.post("/hud#hud", "update_hud", {
+			scoped = false,
+			killcam = true,
+			killcam_speed = speed_scale,
+			zoom = 1.0,
+			zero_dist = ZERO_LEVELS[self.zero_idx],
+			muzzle_vel = VEL_PRESETS[self.vel_idx],
+			wind_label = wind_label,
+			ammo = self.ammo,
+			mag_size = self.mag_size,
+			reloading = self.reloading,
+			player_hp = self.player_hp,
+			player_max_hp = self.player_max_hp,
+			holding_breath = false,
+			breath_left = self.breath_left,
+			braced = self.braced,
+			rangefinder = self.rangefinder_text,
+			killcam_mode = ({ "HIT ONLY", "ALWAYS", "NEVER" })[self.killcam_mode_idx],
+			level = range_data.level,
+			cursor_locked = self.cursor_locked,
+			invert_mouse = self.invert_mouse,
+			last_shot = self.last_shot_text,
+		})
+
+		update_gibs(self, scaled_dt)
+		update_smoke(self, dt * 0.45)
+		update_flashes(self, scaled_dt)
+		update_delayed_sounds(self, scaled_dt)
+
+		if (kc.impact and kc.hold >= 2.0) or (not kc.impact and kc.elapsed >= 45.0) then
+			if kc.kc_bullet_id then go.delete(kc.kc_bullet_id, true) end
+			go.set_position(kc.saved_pos)
+			go.set("#camera", "fov", kc.saved_fov)
+			range_data.killcam_active = false
+			self.killcam = nil
+		end
+		return
+	else
+		range_data.killcam_active = false
+	end
+
+	if self.slowmo_timer > 0.0 then
+		self.slowmo_timer = math.max(0.0, self.slowmo_timer - dt)
+		dt = dt * 0.30
+	end
+	self.sway_time = self.sway_time + dt
+
+	if range_data.level_just_started then
+		range_data.level_just_started = false
+		self.player_hp = self.player_max_hp
+		self.ammo = self.mag_size
+		self.reloading = false
+		self.pos = vmath.vector3(0.0, EYE_HEIGHT, 0.0)
+		self.yaw = 0.0
+		self.pitch = 0.0
+		self.scoped = false
+		for _, id in ipairs(self.markers) do
+			go.delete(id, true)
+		end
+		self.markers = {}
+		self.last_shot_text = range_data.level_banner
+	end
+
+	if not range_data.player_alive then
+		self.player_dead_timer = self.player_dead_timer - dt
+		self.death_elapsed = self.death_elapsed + dt
+		self.move_speed_ratio = 0.0
+
+		-- Track & focus on killer
+		local look_pos = self.killer_pos
+		if self.killer then
+			look_pos = vmath.vector3(self.killer.x, self.killer.y + 0.35, self.killer.z)
+		end
+		if look_pos then
+			local to_k = look_pos - self.pos
+			local len = vmath.length(to_k)
+			if len > 0.1 then
+				local dir = to_k / len
+				local target_yaw = math.atan2(-dir.x, -dir.z)
+				local horiz = math.sqrt(dir.x * dir.x + dir.z * dir.z)
+				local target_pitch = math.atan2(dir.y, horiz)
+				self.yaw = self.yaw + angle_diff(target_yaw, self.yaw) * math.min(1.0, dt * 5.0)
+				if self.death_style == "kneel_slump" then
+					self.pitch = self.pitch + (target_pitch - self.pitch) * math.min(1.0, dt * 5.0)
+				end
+			end
+		end
+
+		if self.death_style == "kneel_slump" then
+			-- Stage 1 (0..0.9s): drop to knees; Stage 2 (0.9s+): slump sideways onto the ground
+			if self.death_elapsed < 0.9 then
+				self.eye_height = self.eye_height + (0.85 - self.eye_height) * math.min(1.0, dt * 7.5)
+				self.death_roll = self.death_roll + (self.death_side * 0.14 - self.death_roll) * math.min(1.0, dt * 5.0)
+			else
+				self.eye_height = self.eye_height + (0.22 - self.eye_height) * math.min(1.0, dt * 5.5)
+				self.death_roll = self.death_roll + (self.death_side * math.rad(76.0) - self.death_roll) * math.min(1.0, dt * 4.5)
+			end
+		else
+			-- Fall onto back looking skyward
+			self.eye_height = self.eye_height + (0.25 - self.eye_height) * math.min(1.0, dt * 8.0)
+			self.pitch = self.pitch + (math.rad(78.0) - self.pitch) * math.min(1.0, dt * 6.0)
+			self.death_roll = self.death_roll + (0.22 - self.death_roll) * math.min(1.0, dt * 6.0)
+		end
+
+		-- Simulate dropped rifle falling and settling on the ground
+		if self.dropped_rifle and not self.dropped_rifle.settled then
+			local dr = self.dropped_rifle
+			dr.vel.y = dr.vel.y - range_data.GRAVITY * dt
+			dr.pos = dr.pos + dr.vel * dt
+			dr.rot = vmath.quat_rotation_z(dt * 2.2 * self.death_side) * vmath.quat_rotation_x(dt * 1.5) * dr.rot
+			if dr.pos.y <= 0.09 then
+				dr.pos.y = 0.09
+				dr.vel.y = math.abs(dr.vel.y) * 0.25
+				dr.vel.x = dr.vel.x * 0.5
+				dr.vel.z = dr.vel.z * 0.5
+				if math.abs(dr.vel.y) < 0.35 then
+					dr.settled = true
+				end
+			end
+			go.set_position(dr.pos, "rifle")
+			go.set_rotation(dr.rot, "rifle")
+		end
+
+		if self.player_dead_timer <= 0.0 then
+			range_data.player_alive = true
+			self.player_hp = self.player_max_hp
+			self.ammo = self.mag_size
+			self.reloading = false
+			self.input.forward = false
+			self.input.backward = false
+			self.input.left = false
+			self.input.right = false
+			self.input.breath = false
+			self.input.crouch = false
+			self.eye_height = EYE_HEIGHT
+			self.yaw = 0.0
+			self.pitch = 0.0
+			self.death_roll = 0.0
+			self.killer = nil
+			self.killer_pos = nil
+			self.dropped_rifle = nil
+			go.set_parent("rifle", ".", false)
+			self.ads_blend = 0.0
+			update_rifle_pose(self)
+			self.pos = vmath.vector3(0.0, EYE_HEIGHT, 0.0)
+			self.last_shot_text = "RESPAWNED\nAim at AI enemies (50m..850m) & LMB to fire"
+		end
+	end
+
+	if self.fire_cooldown > 0.0 then
+		self.fire_cooldown = math.max(0.0, self.fire_cooldown - dt)
+	end
+
+	if self.reloading then
+		self.reload_timer = self.reload_timer - dt
+		if self.reload_timer <= 0.0 then
+			self.reloading = false
+			self.ammo = self.mag_size
+		end
+	end
+
+	-- Recoil recovery
+	self.recoil_pitch = self.recoil_pitch * math.exp(-10.0 * dt)
+	self.rifle_kick = self.rifle_kick * math.exp(-14.0 * dt)
+
+	-- Breath management
+	local holding_breath = self.scoped and self.input.breath and self.breath_left > 0.05
+	if holding_breath then
+		self.breath_left = math.max(0.0, self.breath_left - dt)
+	else
+		self.breath_left = math.min(self.breath_max, self.breath_left + dt * 0.8)
+	end
+
+	-- Smooth ADS raise/lower blend (0 = hip, 1 = eye/scope)
+	local ads_target = self.scoped and 1.0 or 0.0
+	local ads_rate = 5.2 -- ~0.19s transition
+	if self.ads_blend < ads_target then
+		self.ads_blend = math.min(ads_target, self.ads_blend + ads_rate * dt)
+	elseif self.ads_blend > ads_target then
+		self.ads_blend = math.max(ads_target, self.ads_blend - ads_rate * dt)
+	end
+	local scope_overlay_on = self.scoped and (self.ads_blend >= 0.88)
+
+	-- Smooth FOV zoom (slightly zoom in to focus on killer while dying)
+	local target_zoom = scope_overlay_on and ZOOM_LEVELS[self.zoom_idx] or 1.0
+	local target_fov = math.rad(BASE_FOV_DEG / target_zoom)
+	if not range_data.player_alive then
+		target_fov = math.rad(36.0)
+	elseif self.scoped and not scope_overlay_on then
+		-- Slight pre-zoom while raising the scope to the eye
+		target_fov = math.rad(BASE_FOV_DEG * (1.0 - 0.35 * self.ads_blend))
+	end
+	self.current_fov = self.current_fov + (target_fov - self.current_fov) * math.min(1.0, dt * 14.0)
+	go.set("#camera", "fov", self.current_fov)
+
+	-- Show 3D rifle while hip-firing or raising/lowering; hide once scope overlay engages
+	if range_data.player_alive then
+		msg.post("rifle", scope_overlay_on and "disable" or "enable")
+		if not scope_overlay_on then
+			update_rifle_pose(self)
+		end
+	end
+
+	-- Movement in XZ plane (disabled while dead)
+	local move = vmath.vector3(0, 0, 0)
+	if range_data.player_alive then
+		local q_yaw = vmath.quat_rotation_y(self.yaw)
+		local fwd = vmath.rotate(q_yaw, vmath.vector3(0, 0, -1))
+		local right = vmath.rotate(q_yaw, vmath.vector3(1, 0, 0))
+		if self.input.forward then move = move + fwd end
+		if self.input.backward then move = move - fwd end
+		if self.input.right then move = move + right end
+		if self.input.left then move = move - right end
+	end
+
+	if range_data.player_alive and vmath.length_sqr(move) > 0.001 then
+		move = vmath.normalize(move)
+		local spd = WALK_SPEED
+		if self.input.crouch then
+			spd = CROUCH_SPEED
+		elseif not self.scoped and self.input.breath then
+			spd = SPRINT_SPEED
+		end
+		self.pos.x = self.pos.x + move.x * spd * dt
+		self.pos.z = self.pos.z + move.z * spd * dt
+		self.move_speed_ratio = spd / WALK_SPEED
+	else
+		self.move_speed_ratio = 0.0
+	end
+
+	-- Smooth crouch eye height (when alive)
+	if range_data.player_alive then
+		local target_eye = self.input.crouch and CROUCH_EYE_HEIGHT or EYE_HEIGHT
+		self.eye_height = self.eye_height + (target_eye - self.eye_height) * math.min(1.0, dt * 12.0)
+	end
+
+	-- Resolve horizontal & step-up collision against inanimate blocks (barriers, curbs, buildings)
+	local ground_y = 0.0
+	local feet_y = self.pos.y - self.eye_height
+	local head_y = self.pos.y + 0.15
+	for _, blk in ipairs(range_data.BLOCKS) do
+		local hx = blk.sx * 0.5 + PLAYER_RADIUS
+		local hz = blk.sz * 0.5 + PLAYER_RADIUS
+		local dx = self.pos.x - blk.cx
+		local dz = self.pos.z - blk.cz
+		if math.abs(dx) < hx and math.abs(dz) < hz then
+			local blk_top = blk.cy + blk.sy * 0.5
+			local blk_bot = blk.cy - blk.sy * 0.5
+			if feet_y >= blk_top - 0.30 then
+				if blk_top > ground_y then
+					ground_y = blk_top
+				end
+			elseif head_y > blk_bot and feet_y < blk_top then
+				local pen_x = hx - math.abs(dx)
+				local pen_z = hz - math.abs(dz)
+				if pen_x < pen_z then
+					self.pos.x = self.pos.x + (dx >= 0 and pen_x or -pen_x)
+				else
+					self.pos.z = self.pos.z + (dz >= 0 and pen_z or -pen_z)
+				end
+			end
+		end
+	end
+
+	-- Vertical jump & gravity against ground/platform height
+	local target_y = ground_y + self.eye_height
+	if not self.grounded then
+		self.vel_y = self.vel_y - PLAYER_GRAVITY * dt
+		self.pos.y = self.pos.y + self.vel_y * dt
+		if self.pos.y <= target_y then
+			self.pos.y = target_y
+			self.vel_y = 0.0
+			self.grounded = true
+		end
+	else
+		if self.pos.y > target_y + 0.35 then
+			self.grounded = false
+		else
+			self.pos.y = target_y
+		end
+	end
+
+	-- Keep player in the firing-line area behind the concrete barriers
+	-- Barriers span x: [-4.1, 4.1], z: [-5.3, -4.7] (PLAYER_RADIUS = 0.42)
+	self.pos.x = clamp(self.pos.x, -4.1, 4.1)
+	self.pos.z = clamp(self.pos.z, -4.7 + PLAYER_RADIUS, 4.0)
+	range_data.player_pos = self.pos
+
+	local rot = get_aim_rotation(self)
+	go.set_position(self.pos)
+	go.set_rotation(rot)
+
+	update_bullets(self, dt)
+	update_gibs(self, dt)
+	update_smoke(self, dt)
+	update_flashes(self, dt)
+	update_delayed_sounds(self, dt)
+
+	-- Braced behind concrete barrier when crouching close to either barrier
+	self.braced = range_data.player_alive and self.input.crouch and (self.pos.z <= -3.0) and (math.abs(self.pos.x) >= 0.9)
+
+	local _, _, _, wind_label = range_data.get_wind()
+	if range_data.level_cleared and self.cursor_locked then
+		set_mouse_locked(self, false)
+	end
+
+	msg.post("/hud#hud", "update_hud", {
+		scoped = scope_overlay_on,
+		level_cleared = range_data.level_cleared,
+		fov = self.current_fov,
+		zoom = target_zoom,
+		zero_dist = ZERO_LEVELS[self.zero_idx],
+		muzzle_vel = VEL_PRESETS[self.vel_idx],
+		wind_label = wind_label,
+		ammo = self.ammo,
+		mag_size = self.mag_size,
+		reloading = self.reloading,
+		player_hp = self.player_hp,
+		player_max_hp = self.player_max_hp,
+		holding_breath = holding_breath,
+		breath_left = self.breath_left,
+		braced = self.braced,
+		rangefinder = self.rangefinder_text,
+		killcam_mode = ({ "HIT ONLY", "ALWAYS", "NEVER" })[self.killcam_mode_idx],
+		level = range_data.level,
+		cursor_locked = self.cursor_locked,
+		invert_mouse = self.invert_mouse,
+		last_shot = self.last_shot_text,
+	})
+end
+
+function on_message(self, message_id, message, sender)
+	if message_id == hash("advance_level") then
+		local next_lvl = (range_data.level < 3) and (range_data.level + 1) or 1
+		range_data.requested_level = next_lvl
+	end
+end
+
+function on_input(self, action_id, action)
+	if action_id == hash("toggle_cursor") and action.pressed then
+		set_mouse_locked(self, not self.cursor_locked)
+		return
+	elseif action_id == hash("unlock_cursor") and action.pressed then
+		set_mouse_locked(self, false)
+		return
+	end
+
+	if not range_data.player_alive then
+		return
+	end
+
+	if action_id == nil then
+		-- Mouse look (or orbit camera around the bullet during kill cam)
+		if self.cursor_locked or action.dx ~= 0 or action.dy ~= 0 then
+			if self.cursor_locked then
+				local dy_sign = self.invert_mouse and -1.0 or 1.0
+				if self.killcam then
+					if not self.killcam.cam_stopped and not self.killcam.impact then
+						self.killcam.orbit_yaw = (self.killcam.orbit_yaw or 0.0) - (action.dx or 0) * 0.005
+						self.killcam.orbit_pitch = clamp((self.killcam.orbit_pitch or 0.0) + (action.dy or 0) * 0.005 * dy_sign, math.rad(-75), math.rad(75))
+					end
+				else
+					local zoom = self.scoped and ZOOM_LEVELS[self.zoom_idx] or 1.0
+					local sens = 0.0022 / zoom
+					self.yaw = self.yaw - (action.dx or 0) * sens
+					self.pitch = clamp(self.pitch + (action.dy or 0) * sens * dy_sign, math.rad(-85), math.rad(85))
+				end
+			end
+		end
+		return
+	end
+
+	if action_id == hash("move_forward") then
+		self.input.forward = not action.released
+	elseif action_id == hash("move_backward") then
+		self.input.backward = not action.released
+	elseif action_id == hash("move_left") then
+		self.input.left = not action.released
+	elseif action_id == hash("move_right") then
+		self.input.right = not action.released
+	elseif action_id == hash("breath") then
+		self.input.breath = not action.released
+	elseif action_id == hash("crouch") and action.pressed then
+		self.input.crouch = not self.input.crouch
+	elseif action_id == hash("jump") and action.pressed and self.killcam then
+		self.killcam.realtime = true
+		self.killcam.manual_scale = 1.0
+	elseif action_id == hash("speed_up") and action.pressed and self.killcam then
+		local speeds = { 0.0, 0.0005, 0.001, 0.002, 0.004, 0.006, 0.008, 0.01, 0.015, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1.0 }
+		local cur = self.killcam.current_speed or 0.002
+		self.killcam.realtime = false
+		local nxt = speeds[#speeds]
+		for _, s in ipairs(speeds) do
+			if s > cur + 1e-6 then nxt = s; break end
+		end
+		self.killcam.manual_scale = nxt
+	elseif action_id == hash("speed_down") and action.pressed and self.killcam then
+		local speeds = { 0.0, 0.0005, 0.001, 0.002, 0.004, 0.006, 0.008, 0.01, 0.015, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1.0 }
+		local cur = self.killcam.current_speed or 0.002
+		self.killcam.realtime = false
+		local prev = speeds[1]
+		for i = #speeds, 1, -1 do
+			if speeds[i] < cur - 1e-6 then prev = speeds[i]; break end
+		end
+		self.killcam.manual_scale = prev
+	elseif action_id == hash("jump") and action.pressed and self.grounded then
+		self.input.crouch = false
+		self.grounded = false
+		self.vel_y = JUMP_SPEED
+	elseif action_id == hash("fire") and action.pressed then
+		if not self.cursor_locked then
+			set_mouse_locked(self, true)
+		else
+			fire_shot(self)
+		end
+	elseif action_id == hash("scope") and action.pressed and not self.reloading then
+		self.scoped = not self.scoped
+	elseif action_id == hash("zoom_in") and action.pressed and self.killcam then
+		if not self.killcam.cam_stopped and not self.killcam.impact then
+			self.killcam.orbit_dist = math.max(0.25, (self.killcam.orbit_dist or 1.0) * 0.85)
+		end
+	elseif action_id == hash("zoom_out") and action.pressed and self.killcam then
+		if not self.killcam.cam_stopped and not self.killcam.impact then
+			self.killcam.orbit_dist = math.min(4.0, (self.killcam.orbit_dist or 1.0) * 1.18)
+		end
+	elseif action_id == hash("reload") and action.pressed and self.killcam then
+		if not self.killcam.cam_stopped and not self.killcam.impact then
+			self.killcam.orbit_yaw = 0.0
+			self.killcam.orbit_pitch = 0.0
+			self.killcam.orbit_dist = 1.0
+		end
+	elseif action_id == hash("zoom_in") and action.pressed and self.scoped then
+		self.zoom_idx = math.min(#ZOOM_LEVELS, self.zoom_idx + 1)
+	elseif action_id == hash("zoom_out") and action.pressed and self.scoped then
+		self.zoom_idx = math.max(1, self.zoom_idx - 1)
+	elseif action_id == hash("zero_up") and action.pressed then
+		self.zero_idx = math.min(#ZERO_LEVELS, self.zero_idx + 1)
+	elseif action_id == hash("zero_down") and action.pressed then
+		self.zero_idx = math.max(1, self.zero_idx - 1)
+	elseif action_id == hash("vel_1") and action.pressed then
+		self.vel_idx = 1
+	elseif action_id == hash("vel_2") and action.pressed then
+		self.vel_idx = 2
+	elseif action_id == hash("vel_3") and action.pressed then
+		self.vel_idx = 3
+	elseif action_id == hash("reload") and action.pressed then
+		start_reload(self)
+	elseif action_id == hash("clear_markers") and action.pressed then
+		for _, id in ipairs(self.markers) do
+			go.delete(id, true)
+		end
+		self.markers = {}
+	elseif action_id == hash("invert_mouse") and action.pressed then
+		self.invert_mouse = not self.invert_mouse
+		sys.save(SETTINGS_PATH, { invert_mouse = self.invert_mouse })
+	elseif action_id == hash("cycle_wind") and action.pressed then
+		range_data.wind_idx = (range_data.wind_idx % #range_data.WIND_PRESETS) + 1
+	elseif action_id == hash("prev_level") and action.pressed then
+		range_data.requested_level = math.max(1, range_data.level - 1)
+	elseif action_id == hash("next_level") and action.pressed then
+		range_data.requested_level = math.min(3, range_data.level + 1)
+	elseif action_id == hash("rangefinder") and action.pressed then
+		local aim_rot = get_aim_rotation(self)
+		local los_dir = vmath.normalize(vmath.rotate(aim_rot, vmath.vector3(0, 0, -1)))
+		local p0 = self.pos + los_dir * 0.8
+		local p1 = p0 + los_dir * 1200.0
+		local env_hit = range_data.check_environment_hit(p0, p1)
+		local best_dist = env_hit and vmath.length(env_hit.pos - self.pos) or 1200.0
+		-- Also check alive enemies along the ray
+		local hit_enemy = false
+		for _, e in ipairs(range_data.ENEMIES) do
+			if e.alive then
+				local center = vmath.vector3(e.x, e.y + 0.1, e.z)
+				local to_e = center - p0
+				local proj = vmath.dot(to_e, los_dir)
+				if proj > 0.0 and proj < best_dist then
+					local closest = p0 + los_dir * proj
+					if vmath.length(center - closest) <= 0.95 then
+						best_dist = vmath.length(center - self.pos)
+						hit_enemy = true
+					end
+				end
+			end
+		end
+		if env_hit or hit_enemy then
+			self.rangefinder_text = string.format("%.0fm", best_dist)
+			self.last_shot_text = string.format("RANGEFINDER: %.0f m%s", best_dist, hit_enemy and " (TARGET)" or "")
+		else
+			self.rangefinder_text = ">1000m"
+			self.last_shot_text = "RANGEFINDER: >1000 m"
+		end
+	elseif action_id == hash("toggle_killcam") and action.pressed then
+		self.killcam_mode_idx = (self.killcam_mode_idx % 3) + 1
+		local labels = { "HIT ONLY", "ALWAYS", "NEVER" }
+		self.last_shot_text = string.format("KILL CAM (K): %s", labels[self.killcam_mode_idx])
+	elseif action_id == hash("toggle_cursor") and action.pressed then
+		set_mouse_locked(self, not self.cursor_locked)
+	elseif action_id == hash("unlock_cursor") and action.pressed then
+		set_mouse_locked(self, false)
+	end
+end

@@ -1,0 +1,376 @@
+local range_data = require("main.range_data")
+
+local function clear_level_objects(self)
+	if self.level_props then
+		for _, id in ipairs(self.level_props) do
+			go.delete(id, true)
+		end
+	end
+	self.level_props = {}
+	self.wind_particles = {}
+	self.tree_canopies = {}
+end
+
+local function spawn_level(self, level_num)
+	clear_level_objects(self)
+	if level_num ~= range_data.level then
+		range_data.load_level(level_num)
+	end
+
+	-- Scale ground grid UVs so each tile is 2m x 2m on the 160m x 1200m terrain
+	go.set("/ground#model", "uv_scale", vmath.vector4(80.0, 600.0, 0.0, 0.0))
+	if level_num == 3 then
+		go.set("/ground#model", "tint", vmath.vector4(0.18, 0.25, 0.14, 1.0)) -- Mossy forest floor
+		-- Drifting leaves / dust motes to visualize wind through the scope
+		for i = 1, 28 do
+			local px = (math.random() - 0.5) * 60.0
+			local py = 1.2 + math.random() * 9.0
+			local pz = -12.0 - math.random() * 480.0
+			local pid = factory.create("#prop_factory", vmath.vector3(px, py, pz), nil, nil, vmath.vector3(0.22, 0.06, 0.14))
+			if pid then
+				go.set(msg.url(nil, pid, "model"), "tint", vmath.vector4(0.55, 0.46, 0.22, 1.0))
+				table.insert(self.level_props, pid)
+				table.insert(self.wind_particles, { id = pid, x = px, y = py, z = pz, phase = math.random() * 6.28 })
+			end
+		end
+	elseif level_num == 2 then
+		go.set("/ground#model", "tint", vmath.vector4(0.32, 0.34, 0.37, 1.0)) -- Dark asphalt street
+		-- Center dashed road markings along the avenue
+		for z = -20, -820, -25 do
+			local dash = factory.create("#prop_factory", vmath.vector3(0.0, 0.015, z), nil, nil, vmath.vector3(0.28, 0.02, 8.0))
+			if dash then
+				go.set(msg.url(nil, dash, "model"), "tint", vmath.vector4(0.88, 0.78, 0.30, 1.0))
+				table.insert(self.level_props, dash)
+			end
+		end
+	else
+		go.set("/ground#model", "tint", vmath.vector4(0.36, 0.42, 0.28, 1.0)) -- Target range grass/dirt
+	end
+
+	-- Spawn all level blocks (buildings/street cover or forest trees/bushes)
+	for _, blk in ipairs(range_data.BLOCKS) do
+		local id = factory.create("#prop_factory", vmath.vector3(blk.cx, blk.cy, blk.cz), nil, nil, vmath.vector3(blk.sx, blk.sy, blk.sz))
+		if id then
+			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(blk.r, blk.g, blk.b, 1.0))
+			table.insert(self.level_props, id)
+		end
+	end
+
+	if level_num == 1 then
+		msg.post("/ground#model", "disable")
+		local tid = factory.create("#terrain_factory", vmath.vector3(0.0, 0.0, 0.0), nil, nil, vmath.vector3(1.0, 1.0, 1.0))
+		if tid then
+			go.set(msg.url(nil, tid, "model"), "tint", vmath.vector4(0.36, 0.42, 0.28, 1.0))
+			table.insert(self.level_props, tid)
+		end
+	else
+		msg.post("/ground#model", "enable")
+	end
+
+	-- Spawn realistic tapered evergreen pine trees
+	if range_data.TREES then
+		for _, tr in ipairs(range_data.TREES) do
+			local s = tr.shade
+			local trunk_id = factory.create("#pine_trunk_factory", vmath.vector3(tr.cx, 0.0, tr.cz), nil, nil, vmath.vector3(tr.trunk_w, tr.trunk_h, tr.trunk_w))
+			if trunk_id then
+				go.set(msg.url(nil, trunk_id, "model"), "tint", vmath.vector4(0.30 * s, 0.21 * s, 0.13 * s, 1.0))
+				table.insert(self.level_props, trunk_id)
+			end
+			local canopy_h = tr.canopy_s * 1.65
+			local canopy_id = factory.create("#pine_canopy_factory", vmath.vector3(tr.cx, tr.trunk_h * 0.65, tr.cz), nil, nil, vmath.vector3(tr.canopy_s, canopy_h, tr.canopy_s))
+			if canopy_id then
+				go.set(msg.url(nil, canopy_id, "model"), "tint", vmath.vector4(0.13 * s, 0.28 * s, 0.12 * s, 1.0))
+				table.insert(self.level_props, canopy_id)
+				table.insert(self.tree_canopies, { id = canopy_id, phase = math.random() * 6.28 })
+			end
+		end
+	end
+
+	-- Spawn crisp single-surface textured distance signs on Level 1 marker posts
+	if level_num == 1 then
+		for _, d in ipairs({ 50, 100, 200, 350, 500, 700, 900 }) do
+			local f_url = "#sign_" .. d .. "_factory"
+			local sign_y = range_data.get_terrain_y(23.5, -d) + 2.1 + d * 0.0065
+			for _, sx in ipairs({ -23.5, 23.5 }) do
+				local sid = factory.create(f_url, vmath.vector3(sx, sign_y, -d), nil, nil, vmath.vector3(1.4, 0.75, 0.12))
+				if sid then
+					go.set(msg.url(nil, sid, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 1.0))
+					table.insert(self.level_props, sid)
+				end
+			end
+		end
+	end
+
+	-- Spawn AI enemies or Level 1 ringed competition targets
+	for _, e in ipairs(range_data.ENEMIES) do
+		if e.is_target then
+			-- Black cylindrical support post extending all the way to the ground (y = 0)
+			local post_bot = 0.0
+			local post_top = e.y - 1.0
+			local post_h = math.max(0.2, post_top - post_bot)
+			local post_id = factory.create("#pine_trunk_factory", vmath.vector3(e.x, post_bot, e.z), nil, nil, vmath.vector3(0.18, post_h, 0.18))
+			if post_id then
+				go.set(msg.url(nil, post_id, "model"), "tint", vmath.vector4(0.06, 0.06, 0.07, 1.0))
+				table.insert(self.level_props, post_id)
+			end
+			-- Single-surface circular competition target texture (zero overlapping geometry / zero z-fighting)
+			local tid = factory.create("#ring_target_factory", vmath.vector3(e.x, e.y, e.z), nil, nil, vmath.vector3(2.0, 2.0, 0.08))
+			if tid then
+				go.set(msg.url(nil, tid, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 1.0))
+				table.insert(self.level_props, tid)
+				e.root_id = tid
+			end
+		else
+			local torso_col = e.camo and vmath.vector4(0.16, 0.23, 0.13, 1.0) or vmath.vector4(0.24, 0.36, 0.28, 1.0)
+			local head_col = e.camo and vmath.vector4(0.22, 0.26, 0.15, 1.0) or vmath.vector4(0.95, 0.28, 0.18, 1.0)
+			local legs_col = e.camo and vmath.vector4(0.14, 0.19, 0.11, 1.0) or vmath.vector4(0.18, 0.20, 0.24, 1.0)
+			if e.is_decoy then
+				torso_col = vmath.vector4(0.24, 0.22, 0.14, 1.0)
+				head_col = vmath.vector4(0.28, 0.24, 0.16, 1.0)
+			end
+
+			local root_id = factory.create("#prop_factory", vmath.vector3(e.x, e.y, e.z), nil, nil, vmath.vector3(0.55, 0.90, 0.30))
+			go.set(msg.url(nil, root_id, "model"), "tint", torso_col)
+			e.root_id = root_id
+			table.insert(self.level_props, root_id)
+
+			local head_id = factory.create("#prop_factory", vmath.vector3(0.0, 0.62, 0.0), nil, nil, vmath.vector3(0.34 / 0.55, 0.34 / 0.90, 0.34 / 0.30))
+			go.set(msg.url(nil, head_id, "model"), "tint", head_col)
+			go.set_parent(head_id, root_id, false)
+			e.head_id = head_id
+
+			local legs_id = factory.create("#prop_factory", vmath.vector3(0.0, -0.88, 0.0), nil, nil, vmath.vector3(0.48 / 0.55, 0.85 / 0.90, 0.26 / 0.30))
+			go.set(msg.url(nil, legs_id, "model"), "tint", legs_col)
+			go.set_parent(legs_id, root_id, false)
+
+			-- Visible scope glint prop on real snipers (pulses brightly when aiming)
+			if not e.is_decoy then
+				local glint_id = factory.create("#prop_factory", vmath.vector3(0.22, 0.62, 0.32), nil, nil, vmath.vector3(0.01, 0.01, 0.01))
+				go.set(msg.url(nil, glint_id, "model"), "tint", vmath.vector4(4.0, 3.8, 2.5, 1.0))
+				go.set_parent(glint_id, root_id, false)
+				e.glint_id = glint_id
+				e.glint_timer = 0.8 + math.random() * 1.4
+			end
+		end
+	end
+end
+
+function init(self)
+	self.level_props = {}
+	self.next_level_timer = 0.0
+	spawn_level(self, range_data.level)
+
+	-- Spawn wind flags along the street (-18m near player and -250m downrange)
+	self.flags = {}
+	self.flag_time = 0.0
+	local flag_spots = {
+		vmath.vector3(-9.0, 0.0, -18.0),
+		vmath.vector3( 9.5, 0.0, -250.0),
+	}
+	for _, pos in ipairs(flag_spots) do
+		local pole_h = 4.2
+		local pole_id = factory.create("#prop_factory", vmath.vector3(pos.x, pole_h * 0.5, pos.z), nil, nil, vmath.vector3(0.08, pole_h, 0.08))
+		go.set(msg.url(nil, pole_id, "model"), "tint", vmath.vector4(0.25, 0.28, 0.32, 1.0))
+
+		local flag_id = factory.create("#flag_factory", vmath.vector3(pos.x, pole_h - 0.35, pos.z), nil, nil, vmath.vector3(1.4, 0.7, 0.04))
+		go.set(msg.url(nil, flag_id, "model"), "tint", vmath.vector4(0.96, 0.28, 0.12, 1.0))
+		table.insert(self.flags, flag_id)
+	end
+
+	-- Spawn multi-puff 3D clouds in the sky
+	self.clouds = {}
+	math.randomseed(1337)
+	for i = 1, 18 do
+		local cx = (math.random() - 0.5) * 320.0
+		local cy = 62.0 + math.random() * 48.0
+		local cz = -60.0 - math.random() * 880.0
+		local puffs = 3 + math.random(0, 2)
+		for p = 1, puffs do
+			local ox = (p - (puffs + 1) * 0.5) * (6.0 + math.random() * 4.0)
+			local oy = (math.random() - 0.5) * 3.0
+			local oz = (math.random() - 0.5) * 5.0
+			local sx = 14.0 + math.random() * 14.0
+			local sy = 4.5 + math.random() * 4.0
+			local sz = 10.0 + math.random() * 10.0
+			local cid = factory.create("#cloud_factory", vmath.vector3(cx + ox, cy + oy, cz + oz), nil, nil, vmath.vector3(sx, sy, sz))
+			if cid then
+				local shade = 0.94 + math.random() * 0.06
+				go.set(msg.url(nil, cid, "model"), "tint", vmath.vector4(shade, shade + 0.01, 1.0, 1.0))
+				table.insert(self.clouds, { id = cid, x = cx + ox, y = cy + oy, z = cz + oz })
+			end
+		end
+	end
+end
+
+local function update_enemies(dt)
+	local alive_count = 0
+	for _, e in ipairs(range_data.ENEMIES) do
+		if e.alive then
+			if not e.is_decoy then
+				alive_count = alive_count + 1
+			end
+			if e.alert_timer > 0.0 then
+				e.alert_timer = math.max(0.0, e.alert_timer - dt)
+			end
+
+			if not e.stationary then
+				e.state_timer = e.state_timer - dt
+				if e.state_timer <= 0.0 then
+					e.peeking = not e.peeking
+					e.state_timer = e.peeking and e.peek_dur or e.hide_dur
+				end
+
+				local target_x = e.peeking and e.peek_x or e.hide_x
+				local dx = target_x - e.x
+				local move_spd = e.alert_timer > 0.0 and 5.0 or 3.2
+				if math.abs(dx) > 0.02 then
+					local step = math.min(math.abs(dx), move_spd * dt)
+					e.x = e.x + (dx > 0 and step or -step)
+				else
+					e.x = target_x
+				end
+			end
+
+			if not e.is_target then
+				go.set_position(vmath.vector3(e.x, e.y, e.z), e.root_id)
+				if e.prone then
+					go.set_rotation(vmath.quat_rotation_x(math.pi * 0.5), e.root_id)
+				else
+					go.set_rotation(vmath.quat(), e.root_id)
+				end
+			end
+
+			-- Scope glint pulsing when aiming at player (scaled with distance so it's readable)
+			if e.glint_id then
+				e.glint_timer = e.glint_timer - dt
+				local pulse_dur = e.camo and 0.90 or 0.75
+				local show_glint = e.peeking and (e.glint_timer <= pulse_dur and e.glint_timer >= 0.0)
+				if e.glint_timer <= 0.0 then
+					e.glint_timer = e.camo and (2.6 + math.random() * 2.2) or (1.8 + math.random() * 1.8)
+				end
+				if show_glint then
+					local pulse = math.sin((e.glint_timer / pulse_dur) * math.pi)
+					local dist = math.abs(e.z - range_data.player_pos.z)
+					local s = (0.55 + dist * 0.0022) * pulse
+					go.set_scale(vmath.vector3(s / 0.55, s / 0.90, s / 0.30), e.glint_id)
+				else
+					go.set_scale(vmath.vector3(0.001, 0.001, 0.001), e.glint_id)
+				end
+			end
+
+			-- Enemy fires only while peeking out of cover (and after player fires if wait_for_player_fire)
+			local can_fire = (not e.is_decoy) and (not e.no_fire) and ((not e.wait_for_player_fire) or range_data.player_has_fired)
+			if can_fire and range_data.player_alive and e.peeking and math.abs(e.x - e.peek_x) < 0.35 then
+				e.fire_timer = e.fire_timer - dt
+				if e.fire_timer <= 0.0 then
+					e.fire_timer = (e.alert_timer > 0.0) and (1.8 + math.random() * 1.5) or (2.6 + math.random() * 2.2)
+					table.insert(range_data.pending_enemy_shots, {
+						x = e.x,
+						y = e.y + 0.15,
+						z = e.z + 0.35,
+						dist_name = e.name,
+						enemy = e,
+					})
+					-- Fire-and-relocate sniper: move to a new position and wait for player to fire again
+					if e.wait_for_player_fire then
+						range_data.player_has_fired = false
+						local side = (e.x >= 0) and -1.0 or 1.0
+						e.x = side * (12.0 + math.random() * 10.0)
+						e.z = -380.0 - math.random() * 200.0
+						e.peek_x = e.x
+						e.hide_x = e.x
+						e.fire_timer = 2.4 + math.random() * 1.2
+						go.set_position(vmath.vector3(e.x, e.y, e.z), e.root_id)
+					end
+				end
+			end
+		else
+			if e.glint_id then
+				go.set_scale(vmath.vector3(0.001, 0.001, 0.001), e.glint_id)
+			end
+			-- Fall over backwards on death / bullseye hit and stay down
+			e.fall_angle = math.min(math.pi * 0.5, e.fall_angle + dt * 5.0)
+			if e.is_target then
+				local fall_y = e.y - 1.0 * math.sin(e.fall_angle)
+				go.set_position(vmath.vector3(e.x, fall_y, e.z - 0.5 * math.sin(e.fall_angle)), e.root_id)
+				go.set_rotation(vmath.quat_rotation_x(-e.fall_angle), e.root_id)
+			else
+				local fall_y = e.y - 1.05 * math.sin(e.fall_angle)
+				go.set_position(vmath.vector3(e.x, fall_y, e.z), e.root_id)
+				go.set_rotation(vmath.quat_rotation_x(-e.fall_angle), e.root_id)
+			end
+		end
+	end
+	return alive_count
+end
+
+function update(self, dt)
+	if dt > 0.05 then dt = 0.05 end
+	if range_data.killcam_active then return end
+	if range_data.requested_level then
+		local lvl = range_data.requested_level
+		range_data.requested_level = nil
+		self.next_level_timer = 0.0
+		spawn_level(self, lvl)
+	end
+	local alive_count = update_enemies(dt)
+	range_data.update_wind(dt)
+
+	if alive_count > 0 then
+		range_data.stats.level_time = range_data.stats.level_time + dt
+	end
+
+	-- Mark level cleared when all real targets/enemies are down (player clicks Next Level)
+	if alive_count == 0 and #range_data.ENEMIES > 0 and not range_data.level_cleared then
+		range_data.level_cleared = true
+	end
+
+	self.flag_time = self.flag_time + dt
+	local wx, wz, spd = range_data.get_wind()
+	local strength = math.min(1.0, spd / 12.0)
+	local yaw = 0.0
+	if spd > 0.05 then
+		yaw = math.atan2(-wz, wx)
+	end
+	local rot = vmath.quat_rotation_y(yaw)
+
+	for _, flag_id in ipairs(self.flags) do
+		go.set_rotation(rot, flag_id)
+		go.set(msg.url(nil, flag_id, "model"), "uv_scale", vmath.vector4(self.flag_time, strength, 0.0, 0.0))
+	end
+
+	-- Sway pine tree tips smoothly with the live wind
+	if self.tree_canopies then
+		local lean_x = -wx * 0.0085
+		local lean_z =  wz * 0.0085
+		for _, tc in ipairs(self.tree_canopies) do
+			local gust = 0.75 + 0.35 * math.sin(self.flag_time * (1.2 + strength * 1.4) + tc.phase)
+			local rz = lean_x * gust
+			local rx = lean_z * gust
+			go.set_rotation(vmath.quat_rotation_z(rz) * vmath.quat_rotation_x(rx), tc.id)
+		end
+	end
+
+	-- Drift clouds gently with the wind
+	for _, c in ipairs(self.clouds) do
+		c.x = c.x + (wx * 0.35 + 0.4) * dt
+		if c.x > 200.0 then c.x = -200.0 end
+		if c.x < -200.0 then c.x = 200.0 end
+		go.set_position(vmath.vector3(c.x, c.y, c.z), c.id)
+	end
+
+	-- Drift forest wind particles (leaves/dust) with live wind
+	if self.wind_particles then
+		for _, p in ipairs(self.wind_particles) do
+			p.x = p.x + wx * 0.9 * dt
+			p.z = p.z + wz * 0.9 * dt
+			p.y = p.y + math.sin(self.flag_time * 1.8 + p.phase) * 0.35 * dt
+			if p.x > 35.0 then p.x = -35.0 end
+			if p.x < -35.0 then p.x = 35.0 end
+			if p.z > -8.0 then p.z = -480.0 end
+			if p.z < -480.0 then p.z = -8.0 end
+			go.set_position(vmath.vector3(p.x, p.y, p.z), p.id)
+			go.set_rotation(vmath.quat_rotation_z(self.flag_time * 2.0 + p.phase), p.id)
+		end
+	end
+end

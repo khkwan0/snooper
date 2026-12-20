@@ -1,0 +1,274 @@
+script: "/main/hud.gui_script"
+fonts {
+  name: "default"
+  font: "/builtins/fonts/default.font"
+}
+textures {
+  name: "scope"
+  texture: "/main/scope.atlas"
+}
+nodes {
+  position {
+    x: 640.0
+    y: 360.0
+  }
+  size {
+    x: 720.0
+    y: 720.0
+  }
+  type: TYPE_BOX
+  texture: "scope/scope_overlay"
+  id: "scope_ring"
+  inherit_alpha: true
+  enabled: false
+}
+nodes {
+  position {
+    x: 140.0
+    y: 360.0
+  }
+  size {
+    x: 280.0
+    y: 720.0
+  }
+  color {
+    x: 0.031
+    y: 0.039
+    z: 0.047
+  }
+  type: TYPE_BOX
+  texture: "scope/white"
+  id: "scope_left"
+  inherit_alpha: true
+  alpha: 0.96
+  enabled: false
+}
+nodes {
+  position {
+    x: 1140.0
+    y: 360.0
+  }
+  size {
+    x: 280.0
+    y: 720.0
+  }
+  color {
+    x: 0.031
+    y: 0.039
+    z: 0.047
+  }
+  type: TYPE_BOX
+  texture: "scope/white"
+  id: "scope_right"
+  inherit_alpha: true
+  alpha: 0.96
+  enabled: false
+}
+nodes {
+  position {
+    x: 640.0
+    y: 360.0
+  }
+  size {
+    x: 1.0
+    y: 1.0
+  }
+  type: TYPE_BOX
+  id: "hip_crosshair"
+  inherit_alpha: true
+  alpha: 0.0
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+  }
+  size {
+    x: 3.0
+    y: 3.0
+  }
+  color {
+    x: 0.95
+    y: 0.98
+    z: 0.95
+  }
+  type: TYPE_BOX
+  texture: "scope/white"
+  id: "hip_dot"
+  parent: "hip_crosshair"
+  alpha: 0.9
+}
+nodes {
+  position {
+    x: 0.0
+    y: 12.0
+  }
+  size {
+    x: 2.0
+    y: 10.0
+  }
+  color {
+    x: 0.95
+    y: 0.98
+    z: 0.95
+  }
+  type: TYPE_BOX
+  texture: "scope/white"
+  id: "cross_top"
+  parent: "hip_crosshair"
+  alpha: 0.85
+}
+nodes {
+  position {
+    x: 0.0
+    y: -12.0
+  }
+  size {
+    x: 2.0
+    y: 10.0
+  }
+  color {
+    x: 0.95
+    y: 0.98
+    z: 0.95
+  }
+  type: TYPE_BOX
+  texture: "scope/white"
+  id: "cross_bottom"
+  parent: "hip_crosshair"
+  alpha: 0.85
+}
+nodes {
+  position {
+    x: -12.0
+    y: 0.0
+  }
+  size {
+    x: 10.0
+    y: 2.0
+  }
+  color {
+    x: 0.95
+    y: 0.98
+    z: 0.95
+  }
+  type: TYPE_BOX
+  texture: "scope/white"
+  id: "cross_left"
+  parent: "hip_crosshair"
+  alpha: 0.85
+}
+nodes {
+  position {
+    x: 12.0
+    y: 0.0
+  }
+  size {
+    x: 10.0
+    y: 2.0
+  }
+  color {
+    x: 0.95
+    y: 0.98
+    z: 0.95
+  }
+  type: TYPE_BOX
+  texture: "scope/white"
+  id: "cross_right"
+  parent: "hip_crosshair"
+  alpha: 0.85
+}
+nodes {
+  position {
+    x: 24.0
+    y: 696.0
+  }
+  size {
+    x: 520.0
+    y: 160.0
+  }
+  color {
+    x: 0.95
+    y: 0.98
+    z: 1.0
+  }
+  type: TYPE_TEXT
+  text: "BALLISTICS HUD"
+  font: "default"
+  id: "hud_top_left"
+  pivot: PIVOT_NW
+  outline {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  shadow {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  outline_alpha: 0.85
+  shadow_alpha: 0.5
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 24.0
+    y: 24.0
+  }
+  size {
+    x: 780.0
+    y: 100.0
+  }
+  color {
+    x: 0.9
+    y: 0.95
+    z: 0.98
+  }
+  type: TYPE_TEXT
+  text: "LMB: Fire | RMB: Scope | Wheel: Zoom | C: Crouch | Q/E: Zero | 1/2/3: Vel | F: Wind | R: Reload | I: Invert Y | X: Clear | Tab: Cursor"
+  font: "default"
+  id: "hud_controls"
+  pivot: PIVOT_SW
+  outline {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  outline_alpha: 0.85
+  inherit_alpha: true
+  scale {
+    x: 0.85
+    y: 0.85
+    z: 1.0
+  }
+}
+nodes {
+  position {
+    x: 1256.0
+    y: 696.0
+  }
+  size {
+    x: 420.0
+    y: 160.0
+  }
+  color {
+    x: 1.0
+    y: 0.92
+    z: 0.65
+  }
+  type: TYPE_TEXT
+  text: "LAST SHOT: --"
+  font: "default"
+  id: "hud_shot"
+  pivot: PIVOT_NE
+  outline {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  outline_alpha: 0.85
+  inherit_alpha: true
+}
+material: "/builtins/materials/gui.material"
+adjust_reference: ADJUST_REFERENCE_PARENT

@@ -1,0 +1,112 @@
+mouse_trigger {
+  input: MOUSE_BUTTON_LEFT
+  action: "fire"
+}
+mouse_trigger {
+  input: MOUSE_BUTTON_RIGHT
+  action: "scope"
+}
+mouse_trigger {
+  input: MOUSE_WHEEL_UP
+  action: "zoom_in"
+}
+mouse_trigger {
+  input: MOUSE_WHEEL_DOWN
+  action: "zoom_out"
+}
+key_trigger {
+  input: KEY_W
+  action: "move_forward"
+}
+key_trigger {
+  input: KEY_S
+  action: "move_backward"
+}
+key_trigger {
+  input: KEY_A
+  action: "move_left"
+}
+key_trigger {
+  input: KEY_D
+  action: "move_right"
+}
+key_trigger {
+  input: KEY_SPACE
+  action: "jump"
+}
+key_trigger {
+  input: KEY_LSHIFT
+  action: "breath"
+}
+key_trigger {
+  input: KEY_C
+  action: "crouch"
+}
+key_trigger {
+  input: KEY_R
+  action: "reload"
+}
+key_trigger {
+  input: KEY_Q
+  action: "zero_down"
+}
+key_trigger {
+  input: KEY_E
+  action: "zero_up"
+}
+key_trigger {
+  input: KEY_1
+  action: "vel_1"
+}
+key_trigger {
+  input: KEY_2
+  action: "vel_2"
+}
+key_trigger {
+  input: KEY_3
+  action: "vel_3"
+}
+key_trigger {
+  input: KEY_X
+  action: "clear_markers"
+}
+key_trigger {
+  input: KEY_I
+  action: "invert_mouse"
+}
+key_trigger {
+  input: KEY_F
+  action: "cycle_wind"
+}
+key_trigger {
+  input: KEY_TAB
+  action: "toggle_cursor"
+}
+key_trigger {
+  input: KEY_ESC
+  action: "unlock_cursor"
+}
+key_trigger {
+  input: KEY_LBRACKET
+  action: "prev_level"
+}
+key_trigger {
+  input: KEY_RBRACKET
+  action: "next_level"
+}
+key_trigger {
+  input: KEY_T
+  action: "rangefinder"
+}
+key_trigger {
+  input: KEY_K
+  action: "toggle_killcam"
+}
+key_trigger {
+  input: KEY_UP
+  action: "speed_up"
+}
+key_trigger {
+  input: KEY_DOWN
+  action: "speed_down"
+}

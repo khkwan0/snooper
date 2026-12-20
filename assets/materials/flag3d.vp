@@ -1,0 +1,39 @@
+uniform highp mat4 mtx_worldview;
+uniform highp mat4 mtx_proj;
+uniform highp mat4 mtx_normal;
+uniform mediump vec4 uv_scale;
+
+attribute highp vec4 position;
+attribute mediump vec2 texcoord0;
+attribute mediump vec3 normal;
+
+varying highp vec4 var_position;
+varying mediump vec3 var_normal;
+varying mediump vec2 var_texcoord0;
+
+void main()
+{
+    float t = uv_scale.x;
+    float wind = clamp(uv_scale.y, 0.0, 1.0);
+    // u = 0 at pole, u = 1 at flag tip
+    float u = clamp(position.x + 0.5, 0.0, 1.0);
+
+    // Hang down when calm, lift horizontal when windy
+    float droop = -(1.0 - wind) * 0.72 * u;
+    float speed = 5.0 + wind * 16.0;
+    float amp = (0.015 + wind * 0.16) * u;
+    float flutter_z = sin(u * 9.0 - t * speed) * amp;
+    float flutter_y = cos(u * 7.0 - t * speed * 1.15) * amp * 0.45;
+
+    vec3 local_pos = vec3(
+        u,
+        position.y + droop + flutter_y,
+        position.z + flutter_z
+    );
+
+    vec4 p = mtx_worldview * vec4(local_pos, 1.0);
+    var_position = p;
+    var_texcoord0 = texcoord0;
+    var_normal = normalize((mtx_normal * vec4(normal, 0.0)).xyz);
+    gl_Position = mtx_proj * p;
+}

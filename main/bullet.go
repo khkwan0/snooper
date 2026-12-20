@@ -1,0 +1,37 @@
+embedded_components {
+  id: "model"
+  type: "model"
+  data: "mesh: \"/assets/meshes/sphere.glb\"\n"
+  "materials {\n"
+  "  name: \"default\"\n"
+  "  material: \"/assets/materials/world3d.material\"\n"
+  "  textures {\n"
+  "    sampler: \"tex0\"\n"
+  "    texture: \"/assets/textures/white.png\"\n"
+  "  }\n"
+  "}\n"
+  "create_go_bones: false\n"
+  ""
+}
+embedded_components {
+  id: "glow"
+  type: "model"
+  data: "mesh: \"/assets/meshes/sphere.glb\"\n"
+  "materials {\n"
+  "  name: \"default\"\n"
+  "  material: \"/assets/materials/glow3d.material\"\n"
+  "}\n"
+  "create_go_bones: false\n"
+  ""
+}
+embedded_components {
+  id: "ripple"
+  type: "model"
+  data: "mesh: \"/assets/meshes/sphere.glb\"\n"
+  "materials {\n"
+  "  name: \"default\"\n"
+  "  material: \"/assets/materials/ripple3d.material\"\n"
+  "}\n"
+  "create_go_bones: false\n"
+  ""
+}

@@ -1,0 +1,167 @@
+function init(self)
+	msg.post(".", "acquire_input_focus")
+	self.scope_ring = gui.get_node("scope_ring")
+	self.scope_left = gui.get_node("scope_left")
+	self.scope_right = gui.get_node("scope_right")
+	self.hip_crosshair = gui.get_node("hip_crosshair")
+	self.hud_top_left = gui.get_node("hud_top_left")
+	self.hud_shot = gui.get_node("hud_shot")
+
+	-- True First Focal Plane (FFP) mil-dot nodes (1 mil = 1 mrad = 1 m at 1000 m)
+	-- Horizontal: +/-5 mils, Vertical: +5 down to -15 mils for long-range holdover
+	self.ffp_mils = {}
+	for i = -5, 5 do
+		if i ~= 0 then
+			local h_dot = gui.new_box_node(vmath.vector3(640, 360, 0), vmath.vector3(2, (i % 5 == 0) and 10 or 6, 0))
+			gui.set_color(h_dot, vmath.vector4(0.10, 0.98, 0.25, 0.90))
+			gui.set_enabled(h_dot, false)
+			table.insert(self.ffp_mils, { node = h_dot, dx = i, dy = 0, idx = i })
+		end
+	end
+	for i = -15, 5 do
+		if i ~= 0 then
+			local w = (i % 5 == 0) and 12 or 6
+			local v_dot = gui.new_box_node(vmath.vector3(640, 360, 0), vmath.vector3(w, 2, 0))
+			gui.set_color(v_dot, vmath.vector4(0.10, 0.98, 0.25, 0.90))
+			gui.set_enabled(v_dot, false)
+			table.insert(self.ffp_mils, { node = v_dot, dx = 0, dy = i, idx = i })
+		end
+	end
+
+	-- Congrats overlay & clickable Next Level button
+	self.clear_bg = gui.new_box_node(vmath.vector3(640, 360, 0), vmath.vector3(420, 190, 0))
+	gui.set_color(self.clear_bg, vmath.vector4(0.06, 0.08, 0.10, 0.88))
+	gui.set_enabled(self.clear_bg, false)
+
+	self.clear_title = gui.new_text_node(vmath.vector3(640, 412, 0), "CONGRATULATIONS!")
+	gui.set_font(self.clear_title, "default")
+	gui.set_color(self.clear_title, vmath.vector4(0.98, 0.86, 0.22, 1.0))
+	gui.set_scale(self.clear_title, vmath.vector3(1.6, 1.6, 1.0))
+	gui.set_enabled(self.clear_title, false)
+
+	self.clear_sub = gui.new_text_node(vmath.vector3(640, 372, 0), "Level Cleared!")
+	gui.set_font(self.clear_sub, "default")
+	gui.set_color(self.clear_sub, vmath.vector4(0.92, 0.94, 0.96, 1.0))
+	gui.set_enabled(self.clear_sub, false)
+
+	self.next_btn = gui.new_box_node(vmath.vector3(640, 315, 0), vmath.vector3(190, 46, 0))
+	gui.set_color(self.next_btn, vmath.vector4(0.18, 0.68, 0.30, 1.0))
+	gui.set_enabled(self.next_btn, false)
+
+	self.next_btn_txt = gui.new_text_node(vmath.vector3(640, 315, 0), "NEXT LEVEL")
+	gui.set_font(self.next_btn_txt, "default")
+	gui.set_color(self.next_btn_txt, vmath.vector4(1.0, 1.0, 1.0, 1.0))
+	gui.set_enabled(self.next_btn_txt, false)
+
+	self.current_level = 1
+	self.showing_clear = false
+
+	-- Kill cam slow-motion speed readout (near bottom, above control text)
+	self.kc_speed_node = gui.new_text_node(vmath.vector3(640, 75, 0), "")
+	gui.set_font(self.kc_speed_node, "default")
+	gui.set_color(self.kc_speed_node, vmath.vector4(0.98, 0.88, 0.30, 1.0))
+	gui.set_enabled(self.kc_speed_node, false)
+end
+
+function on_input(self, action_id, action)
+	if self.showing_clear and action_id == hash("fire") and action.pressed then
+		if gui.pick_node(self.next_btn, action.x, action.y) then
+			msg.post("player#player", "advance_level")
+			return true
+		end
+	end
+end
+
+function on_message(self, message_id, message, sender)
+	if message_id == hash("update_hud") then
+		local scoped = message.scoped or false
+		local in_killcam = message.killcam or false
+		local level_cleared = message.level_cleared or false
+		self.current_level = message.level or 1
+		self.showing_clear = level_cleared and (not in_killcam)
+
+		gui.set_enabled(self.scope_ring, scoped and not in_killcam)
+		gui.set_enabled(self.scope_left, scoped and not in_killcam)
+		gui.set_enabled(self.scope_right, scoped and not in_killcam)
+		gui.set_enabled(self.hip_crosshair, (not scoped) and (not in_killcam))
+
+		gui.set_enabled(self.clear_bg, self.showing_clear)
+		gui.set_enabled(self.clear_title, self.showing_clear)
+		gui.set_enabled(self.clear_sub, self.showing_clear)
+		gui.set_enabled(self.next_btn, self.showing_clear)
+		gui.set_enabled(self.next_btn_txt, self.showing_clear)
+
+		gui.set_enabled(self.kc_speed_node, in_killcam)
+		if in_killcam then
+			local spd = message.killcam_speed or 0.0
+			if spd <= 0.0 then
+				gui.set_text(self.kc_speed_node, "KILL CAM: PAUSED (0.0000x)   [UP/DOWN: Speed | Wheel: Dist | R: Reset Cam | SPACE: 1.0x]")
+			else
+				gui.set_text(self.kc_speed_node, string.format("KILL CAM: %.4fx   [UP/DOWN: Speed | Wheel: Dist | R: Reset Cam | SPACE: 1.0x]", spd))
+			end
+		end
+		if self.showing_clear then
+			gui.set_text(self.clear_sub, string.format("Level %d Cleared!", self.current_level))
+			gui.set_text(self.next_btn_txt, (self.current_level < 3) and "NEXT LEVEL" or "PLAY AGAIN")
+		end
+
+		-- Position FFP mil-dot ticks using exact vertical FOV: 1 mil = 0.001 rad
+		local show_mils = scoped and (not in_killcam)
+		local fov = message.fov or math.rad(7.5)
+		local px_per_mil = 360.0 * (math.tan(0.001) / math.max(1e-5, math.tan(fov * 0.5)))
+		if self.ffp_mils then
+			for _, m in ipairs(self.ffp_mils) do
+				local px = 640.0 + m.dx * px_per_mil
+				local py = 360.0 + m.dy * px_per_mil
+				local in_ring = ((px - 640.0)^2 + (py - 360.0)^2) <= (340.0 * 340.0)
+				local sparse_ok = (px_per_mil >= 5.0) or (m.idx % 2 == 0) or (m.idx % 5 == 0)
+				local vis = show_mils and in_ring and sparse_ok
+				gui.set_enabled(m.node, vis)
+				if vis then
+					gui.set_position(m.node, vmath.vector3(px, py, 0))
+				end
+			end
+		end
+
+		local breath_txt = ""
+		if scoped then
+			if message.holding_breath then
+				breath_txt = string.format("  [STEADY %.1fs]", message.breath_left or 0)
+			else
+				breath_txt = string.format("  (Shift: Hold Breath %.1fs)", message.breath_left or 0)
+			end
+		end
+
+		local ammo_txt = string.format("%d/%d", message.ammo or 0, message.mag_size or 5)
+		if message.reloading then
+			ammo_txt = "RELOADING..."
+		elseif (message.ammo or 0) <= 0 then
+			ammo_txt = "0/5 (PRESS R)"
+		end
+
+		local braced_txt = message.braced and "  [BRACED]" or ""
+		local info = string.format(
+			"LVL %d ([ / ])  |  HP: %d/%d  |  Zoom: %.1fx%s%s\nZero: %d m  |  Range (T): %s  |  Muzzle Vel: %d m/s\nWind (F): %s  |  Ammo: %s%s\nKill Cam (K): %s  |  Cursor: %s  |  Invert Y: %s (I)",
+			message.level or 1,
+			message.player_hp or 100,
+			message.player_max_hp or 100,
+			message.zoom or 1.0,
+			scoped and " (SCOPED)" or " (HIP)",
+			braced_txt,
+			message.zero_dist or 100,
+			message.rangefinder or "--",
+			message.muzzle_vel or 600,
+			message.wind_label or "CALM (0 m/s)",
+			ammo_txt,
+			breath_txt,
+			message.killcam_mode or "HIT ONLY",
+			message.cursor_locked and "LOCKED (Tab/Esc)" or "UNLOCKED (Click)",
+			message.invert_mouse and "ON" or "OFF"
+		)
+		gui.set_text(self.hud_top_left, info)
+
+		if message.last_shot then
+			gui.set_text(self.hud_shot, message.last_shot)
+		end
+	end
+end
