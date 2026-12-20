@@ -121,6 +121,7 @@ function init(self)
 	self.gibs = {}
 	self.flashes = {}
 	self.smoke = {}
+	self.sparks = {}
 	self.delayed_sounds = {}
 
 	go.set_position(self.pos)
@@ -313,7 +314,7 @@ local function fire_shot(self)
 		local sim_vel = vmath.vector3(new_bullet.vel)
 		local wx, wz = range_data.get_wind()
 		local sim_dt = 1.0 / 60.0
-		local hit_kill = nil
+		local hit_target = nil
 		local first_hit = nil
 		for _ = 1, 360 do
 			local next_vel = vmath.vector3(
@@ -340,26 +341,22 @@ local function fire_shot(self)
 						local dz = math.abs(cp.z - e.z)
 						local dy = cp.y - e.y
 						if dx <= 0.42 and dz <= 0.45 and dy >= -1.35 and dy <= 0.90 then
-							local is_hs = dy >= 0.42
-							local dmg = is_hs and 100 or 50
 							first_hit = { pos = cp }
-							if e.hp <= dmg then
-								hit_kill = { pos = cp, is_hs = is_hs }
-							end
+							hit_target = { pos = cp }
 							break
 						end
 					end
 				end
 			end
-			if hit_kill or first_hit then break end
+			if hit_target or first_hit then break end
 			sim_pos = next_pos
 			sim_vel = next_vel
 		end
 		local kc_target = nil
-		if self.killcam_mode_idx == 1 and hit_kill then
-			kc_target = hit_kill.pos
+		if self.killcam_mode_idx == 1 and hit_target then
+			kc_target = hit_target.pos
 		elseif self.killcam_mode_idx == 2 then
-			kc_target = (hit_kill and hit_kill.pos) or (first_hit and first_hit.pos)
+			kc_target = (hit_target and hit_target.pos) or (first_hit and first_hit.pos)
 		end
 		if kc_target and math.abs(kc_target.x) <= 32.0 and kc_target.y <= 18.0 and kc_target.z >= -970.0 then
 			self.scoped = false
@@ -457,24 +454,24 @@ end
 local function spawn_smoke_puff(self, pos, normal)
 	local n = normal or vmath.vector3(0, 1, 0)
 	local wx, wz = range_data.get_wind()
-	for i = 1, 6 do
-		local base_s = 0.14 + math.random() * 0.14
-		local offset = n * (0.08 + math.random() * 0.15)
-			+ vmath.vector3((math.random() - 0.5) * 0.22, (math.random() - 0.5) * 0.18, (math.random() - 0.5) * 0.22)
+	for i = 1, 3 do
+		local base_s = 0.04 + math.random() * 0.04
+		local offset = n * (0.04 + math.random() * 0.08)
+			+ vmath.vector3((math.random() - 0.5) * 0.10, (math.random() - 0.5) * 0.08, (math.random() - 0.5) * 0.10)
 		local id = factory.create("#bullet_factory", pos + offset, nil, nil, vmath.vector3(base_s, base_s, base_s))
 		if id then
-			local shade = 0.62 + math.random() * 0.22
-			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(shade, shade, shade * 0.98, 0.72))
+			local shade = 0.68 + math.random() * 0.18
+			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(shade, shade, shade * 0.98, 0.38))
 			msg.post(msg.url(nil, id, "glow"), "disable")
 			msg.post(msg.url(nil, id, "ripple"), "disable")
 			table.insert(self.smoke, {
 				id = id,
 				pos = pos + offset,
-				vel = n * (0.6 + math.random() * 0.9)
-					+ vmath.vector3((math.random() - 0.5) * 0.8 + wx * 0.08, 0.45 + math.random() * 0.6, (math.random() - 0.5) * 0.8 + wz * 0.08),
+				vel = n * (0.35 + math.random() * 0.5)
+					+ vmath.vector3((math.random() - 0.5) * 0.45 + wx * 0.08, 0.35 + math.random() * 0.4, (math.random() - 0.5) * 0.45 + wz * 0.08),
 				base_scale = base_s,
 				age = 0.0,
-				max_age = 0.9 + math.random() * 0.5,
+				max_age = 0.55 + math.random() * 0.35,
 			})
 		end
 	end
@@ -491,11 +488,76 @@ local function update_smoke(self, dt)
 			local t = sm.age / sm.max_age
 			sm.pos = sm.pos + sm.vel * dt
 			sm.vel = sm.vel * math.exp(-2.2 * dt)
-			local s = sm.base_scale * (1.0 + t * 2.8) * (1.0 - t * 0.35)
+			local s = sm.base_scale * (1.0 + t * 1.4) * (1.0 - t * 0.4)
 			go.set_position(sm.pos, sm.id)
 			go.set_scale(vmath.vector3(s, s, s), sm.id)
-			local fade = (1.0 - t) * 0.65
-			go.set(msg.url(nil, sm.id, "model"), "tint", vmath.vector4(0.70, 0.70, 0.68, fade))
+			local fade = (1.0 - t) * 0.38
+			go.set(msg.url(nil, sm.id, "model"), "tint", vmath.vector4(0.72, 0.72, 0.70, fade))
+		end
+	end
+end
+
+local function spawn_sparks(self, pos, normal, count)
+	local n = normal or vmath.vector3(0, 1, 0)
+	local n_len = vmath.length(n)
+	if n_len > 0.0001 then
+		n = n / n_len
+	else
+		n = vmath.vector3(0, 1, 0)
+	end
+	local num = count or 7
+	for i = 1, num do
+		local speed = 3.5 + math.random() * 5.5
+		local spread = vmath.vector3((math.random() - 0.5) * 1.4, (math.random() - 0.25) * 1.4, (math.random() - 0.5) * 1.4)
+		local dir = n + spread
+		local dlen = vmath.length(dir)
+		if dlen > 0.0001 then
+			dir = dir / dlen
+		else
+			dir = n
+		end
+		local vel = dir * speed
+		local rot = quat_from_to_safe(vmath.vector3(0, 0, 1), dir)
+		local spark_pos = pos + n * 0.03
+		local len = 0.06 + math.random() * 0.07
+		local id = factory.create("#bullet_factory", spark_pos, rot, nil, vmath.vector3(0.015, 0.015, len))
+		if id then
+			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(1.0, 0.90, 0.40, 1.0))
+			msg.post(msg.url(nil, id, "glow"), "disable")
+			msg.post(msg.url(nil, id, "ripple"), "disable")
+			table.insert(self.sparks, {
+				id = id,
+				pos = spark_pos,
+				vel = vel,
+				len = len,
+				age = 0.0,
+				max_age = 0.16 + math.random() * 0.20,
+			})
+		end
+	end
+end
+
+local function update_sparks(self, dt)
+	for i = #self.sparks, 1, -1 do
+		local sp = self.sparks[i]
+		sp.age = sp.age + dt
+		if sp.age >= sp.max_age then
+			go.delete(sp.id, true)
+			table.remove(self.sparks, i)
+		else
+			local t = sp.age / sp.max_age
+			sp.vel = sp.vel + vmath.vector3(0, -14.0, 0) * dt
+			sp.vel = sp.vel * math.exp(-1.5 * dt)
+			sp.pos = sp.pos + sp.vel * dt
+			local vlen = vmath.length(sp.vel)
+			if vlen > 0.05 then
+				local rot = quat_from_to_safe(vmath.vector3(0, 0, 1), sp.vel / vlen)
+				go.set_rotation(rot, sp.id)
+			end
+			go.set_position(sp.pos, sp.id)
+			local s_len = sp.len * (1.0 - t * 0.65)
+			go.set_scale(vmath.vector3(0.015 * (1.0 - t * 0.5), 0.015 * (1.0 - t * 0.5), s_len), sp.id)
+			go.set(msg.url(nil, sp.id, "model"), "tint", vmath.vector4(1.0, 0.90 - t * 0.58, 0.40 * (1.0 - t), 1.0 - t))
 		end
 	end
 end
@@ -783,6 +845,7 @@ local function update_bullets(self, dt)
 					)
 					spawn_decal(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.05), vmath.vector3(0, 0, 1))
 					spawn_smoke_puff(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.06), vmath.vector3(0, 0, 1))
+					spawn_sparks(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.06), vmath.vector3(0, 0, 1), 6)
 					if is_bull then
 						hit.enemy.alive = false
 						spawn_gibs(self, hit.pos, hit.enemy.base_y)
@@ -875,10 +938,16 @@ local function update_bullets(self, dt)
 				)
 				spawn_decal(self, hit.pos, hit.normal)
 				spawn_smoke_puff(self, hit.pos, hit.normal)
+				if hit.kind == "wall" then
+					spawn_sparks(self, hit.pos, hit.normal, 8)
+				end
 				local gain = clamp(18.0 / math.max(dist, 6.0), 0.15, 0.85)
 				sound.play(hit.kind == "wall" and "#sfx_hit_wall" or "#sfx_hit_ground", { gain = gain })
 			else
 				spawn_decal(self, hit.pos, hit.normal)
+				if hit.kind == "wall" then
+					spawn_sparks(self, hit.pos, hit.normal, 6)
+				end
 				local dist_to_player = vmath.length(hit.pos - self.pos)
 				local gain = clamp(18.0 / math.max(dist_to_player, 6.0), 0.15, 0.90)
 				sound.play(hit.kind == "wall" and "#sfx_hit_wall" or "#sfx_hit_ground", { gain = gain })
@@ -1097,6 +1166,7 @@ function update(self, dt)
 
 		update_gibs(self, scaled_dt)
 		update_smoke(self, dt * 0.45)
+		update_sparks(self, scaled_dt)
 		update_flashes(self, scaled_dt)
 		update_delayed_sounds(self, scaled_dt)
 
@@ -1366,6 +1436,7 @@ function update(self, dt)
 	update_bullets(self, dt)
 	update_gibs(self, dt)
 	update_smoke(self, dt)
+	update_sparks(self, dt)
 	update_flashes(self, dt)
 	update_delayed_sounds(self, dt)
 

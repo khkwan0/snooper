@@ -18,15 +18,18 @@ void main()
     // u = 0 at pole, u = 1 at flag tip
     float u = clamp(position.x + 0.5, 0.0, 1.0);
 
-    // Hang down when calm, lift horizontal when windy
-    float droop = -(1.0 - wind) * 0.72 * u;
-    float speed = 5.0 + wind * 16.0;
-    float amp = (0.015 + wind * 0.16) * u;
+    // Hang down close to the pole when calm, extend horizontally when windy
+    float lift = smoothstep(0.0, 1.0, wind);
+    float reach = mix(0.25, 1.0, pow(lift, 0.7));
+    float droop = -(1.0 - lift) * 1.35 * u;
+    float flutter_mask = smoothstep(0.05, 0.85, wind);
+    float speed = 1.5 + wind * 18.0;
+    float amp = (0.002 + flutter_mask * 0.16) * u;
     float flutter_z = sin(u * 9.0 - t * speed) * amp;
     float flutter_y = cos(u * 7.0 - t * speed * 1.15) * amp * 0.45;
 
     vec3 local_pos = vec3(
-        u,
+        u * reach,
         position.y + droop + flutter_y,
         position.z + flutter_z
     );
