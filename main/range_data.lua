@@ -308,7 +308,7 @@ local function build_level_2()
 		{ name = "380m ROOF", peek_x =  17.5, hide_x =  17.5, base_y = 22.0, z = -378.0, peek_dur = 3.4, hide_dur = 2.5, vertical_peek = true },
 		{ name = "450m", peek_x = -16.0, hide_x = -19.5, base_y = 11.0, z = -446.2, peek_dur = 4.0, hide_dur = 2.4 },
 		{ name = "650m", peek_x =  19.0, hide_x =  22.2, base_y = 8.5,  z = -645.5, peek_dur = 4.2, hide_dur = 2.5 },
-		{ name = "850m", peek_x =   0.0, hide_x =   3.8, base_y = 11.8, z = -845.5, peek_dur = 4.5, hide_dur = 2.5 },
+		{ name = "850m", peek_x =   0.0, hide_x =   3.8, base_y = 10.9, z = -844.2, peek_dur = 4.5, hide_dur = 2.5 },
 	}
 end
 

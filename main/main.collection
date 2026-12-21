@@ -315,7 +315,7 @@ embedded_instances {
   "embedded_components {\n"
   "  id: \"lens_factory\"\n"
   "  type: \"factory\"\n"
-  "  data: \"prototype: \\\"/main/gib_sphere.go\\\"\\n"
+  "  data: \"prototype: \\\"/main/traffic_lens.go\\\"\\n"
   "\"\n"
   "}\n"
   ""

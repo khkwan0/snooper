@@ -18,7 +18,7 @@ emitters {
   properties {
     key: EMITTER_KEY_PARTICLE_LIFE_TIME
     points {
-      y: 0.70
+      y: 0.7
     }
     spread: 0.12
   }
@@ -37,18 +37,6 @@ emitters {
     spread: 0.12
   }
   properties {
-    key: EMITTER_KEY_PARTICLE_STRETCH_FACTOR_X
-    points {
-      y: 0.35
-    }
-  }
-  properties {
-    key: EMITTER_KEY_PARTICLE_STRETCH_FACTOR_Y
-    points {
-      y: 4.5
-    }
-  }
-  properties {
     key: EMITTER_KEY_PARTICLE_RED
     points {
       y: 1.0
@@ -57,7 +45,7 @@ emitters {
   properties {
     key: EMITTER_KEY_PARTICLE_GREEN
     points {
-      y: 0.80
+      y: 0.8
     }
   }
   properties {
@@ -70,6 +58,18 @@ emitters {
     key: EMITTER_KEY_PARTICLE_ALPHA
     points {
       y: 1.0
+    }
+  }
+  properties {
+    key: EMITTER_KEY_PARTICLE_STRETCH_FACTOR_X
+    points {
+      y: 0.35
+    }
+  }
+  properties {
+    key: EMITTER_KEY_PARTICLE_STRETCH_FACTOR_Y
+    points {
+      y: 4.5
     }
   }
   particle_properties {

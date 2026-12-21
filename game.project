@@ -3,6 +3,7 @@ title = Sniper Ballistics Range
 
 [bootstrap]
 main_collection = /main/main.collectionc
+render = /assets/render/custom.renderc
 
 [input]
 game_binding = /input/game.input_bindingc

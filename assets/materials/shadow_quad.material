@@ -1,5 +1,5 @@
 name: "shadow_quad"
-tags: "particle"
+tags: "overlay"
 vertex_program: "/assets/materials/world3d.vp"
 fragment_program: "/assets/materials/dust_billboard.fp"
 vertex_space: VERTEX_SPACE_LOCAL
