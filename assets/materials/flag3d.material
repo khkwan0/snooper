@@ -1,7 +1,7 @@
 name: "flag3d"
 tags: "model"
 vertex_program: "/assets/materials/flag3d.vp"
-fragment_program: "/assets/materials/world3d.fp"
+fragment_program: "/assets/materials/flag3d.fp"
 vertex_space: VERTEX_SPACE_LOCAL
 vertex_constants {
   name: "mtx_worldview"

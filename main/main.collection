@@ -236,6 +236,18 @@ embedded_instances {
   "  data: \"prototype: \\\"/main/range_terrain.go\\\"\\n"
   "\"\n"
   "}\n"
+  "embedded_components {\n"
+  "  id: \"enemy_rifle_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/enemy_rifle.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"glint_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/scope_glint.go\\\"\\n"
+  "\"\n"
+  "}\n"
   ""
 }
 embedded_instances {

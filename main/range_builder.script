@@ -134,19 +134,49 @@ local function spawn_level(self, level_num)
 			e.root_id = root_id
 			table.insert(self.level_props, root_id)
 
-			local head_id = factory.create("#prop_factory", vmath.vector3(0.0, 0.62, 0.0), nil, nil, vmath.vector3(0.34 / 0.55, 0.34 / 0.90, 0.34 / 0.30))
+			local head_id = factory.create("#prop_factory", vmath.vector3(0.08, 0.60, 0.0), vmath.quat_rotation_z(-0.28), nil, vmath.vector3(0.34 / 0.55, 0.34 / 0.90, 0.34 / 0.30))
 			go.set(msg.url(nil, head_id, "model"), "tint", head_col)
 			go.set_parent(head_id, root_id, false)
 			e.head_id = head_id
+
+			-- Shoulder prop so the rifle butt rests naturally on the shoulder instead of clipping the head
+			local shoulder_id = factory.create("#prop_factory", vmath.vector3(0.50, 0.40, 0.05 / 0.30), nil, nil, vmath.vector3(0.24 / 0.55, 0.22 / 0.90, 0.28 / 0.30))
+			go.set(msg.url(nil, shoulder_id, "model"), "tint", torso_col)
+			go.set_parent(shoulder_id, root_id, false)
+
+			-- Opposite (left) support arm with a clean dipped elbow joint below the rifle
+			-- Keep rotations single-axis to avoid shear from root_id's non-uniform scale (0.55, 0.90, 0.30)
+			local upper_arm_id = factory.create("#prop_factory", vmath.vector3(-0.34, 0.24, 0.22 / 0.30), nil, nil, vmath.vector3(0.16 / 0.55, 0.36 / 0.90, 0.16 / 0.30))
+			go.set(msg.url(nil, upper_arm_id, "model"), "tint", torso_col)
+			go.set_parent(upper_arm_id, root_id, false)
+
+			local elbow_id = factory.create("#prop_factory", vmath.vector3(-0.34, 0.10, 0.42 / 0.30), nil, nil, vmath.vector3(0.16 / 0.55, 0.16 / 0.90, 0.28 / 0.30))
+			go.set(msg.url(nil, elbow_id, "model"), "tint", torso_col)
+			go.set_parent(elbow_id, root_id, false)
+
+			local forearm_id = factory.create("#prop_factory", vmath.vector3(0.12, 0.14, 0.56 / 0.30), nil, nil, vmath.vector3(0.56 / 0.55, 0.14 / 0.90, 0.14 / 0.30))
+			go.set(msg.url(nil, forearm_id, "model"), "tint", torso_col)
+			go.set_parent(forearm_id, root_id, false)
+
+			local hand_id = factory.create("#prop_factory", vmath.vector3(0.50, 0.28, 0.58 / 0.30), nil, nil, vmath.vector3(0.14 / 0.55, 0.22 / 0.90, 0.14 / 0.30))
+			go.set(msg.url(nil, hand_id, "model"), "tint", torso_col)
+			go.set_parent(hand_id, root_id, false)
 
 			local legs_id = factory.create("#prop_factory", vmath.vector3(0.0, -0.88, 0.0), nil, nil, vmath.vector3(0.48 / 0.55, 0.85 / 0.90, 0.26 / 0.30))
 			go.set(msg.url(nil, legs_id, "model"), "tint", legs_col)
 			go.set_parent(legs_id, root_id, false)
 
-			-- Visible scope glint prop on real snipers (pulses brightly when aiming)
+			-- Real 3D sniper rifle rotated to face the player (+Z), butt resting on the right shoulder, scope at tilted eye level
+			-- Parent root_id has non-uniform scale (0.55, 0.90, 0.30), so compensate child scale
+			local rifle_rot = vmath.quat_rotation_y(-math.pi * 0.5)
+			local rifle_s = 0.13
+			local rifle_id = factory.create("#enemy_rifle_factory", vmath.vector3(0.54, 0.42, 0.58 / 0.30), rifle_rot, nil, vmath.vector3(rifle_s / 0.30, rifle_s / 0.90, rifle_s / 0.55))
+			go.set_parent(rifle_id, root_id, false)
+
 			if not e.is_decoy then
-				local glint_id = factory.create("#prop_factory", vmath.vector3(0.22, 0.62, 0.32), nil, nil, vmath.vector3(0.01, 0.01, 0.01))
-				go.set(msg.url(nil, glint_id, "model"), "tint", vmath.vector4(4.0, 3.8, 2.5, 1.0))
+				local glint_pos = vmath.vector3(0.54, 0.58, 0.72 / 0.30)
+				local glint_id = factory.create("#glint_factory", glint_pos, nil, nil, vmath.vector3(0.001, 0.001, 0.001))
+				go.set(msg.url(nil, glint_id, "model"), "tint", vmath.vector4(1.0, 0.96, 0.80, 0.0))
 				go.set_parent(glint_id, root_id, false)
 				e.glint_id = glint_id
 				e.glint_timer = 0.8 + math.random() * 1.4
@@ -167,13 +197,26 @@ function init(self)
 		vmath.vector3(-9.0, 0.0, -18.0),
 		vmath.vector3( 9.5, 0.0, -250.0),
 	}
+	if range_data.level == 1 then
+		table.insert(flag_spots, vmath.vector3(-9.0, 0.0, -400.0))
+		table.insert(flag_spots, vmath.vector3( 9.5, 0.0, -800.0))
+	end
 	for _, pos in ipairs(flag_spots) do
 		local pole_h = 4.2
 		local pole_id = factory.create("#prop_factory", vmath.vector3(pos.x, pole_h * 0.5, pos.z), nil, nil, vmath.vector3(0.08, pole_h, 0.08))
 		go.set(msg.url(nil, pole_id, "model"), "tint", vmath.vector4(0.25, 0.28, 0.32, 1.0))
+		-- Register collision box around the flag mast so bullets/raycasts/player collide with it
+		table.insert(range_data.BLOCKS, {
+			cx = pos.x,
+			cy = pole_h * 0.5,
+			cz = pos.z,
+			sx = 0.12,
+			sy = pole_h,
+			sz = 0.12,
+		})
 
-		local flag_id = factory.create("#flag_factory", vmath.vector3(pos.x, pole_h - 0.35, pos.z), nil, nil, vmath.vector3(1.4, 0.7, 0.04))
-		go.set(msg.url(nil, flag_id, "model"), "tint", vmath.vector4(0.96, 0.28, 0.12, 1.0))
+		local flag_id = factory.create("#flag_factory", vmath.vector3(pos.x, pole_h - 0.35, pos.z), nil, nil, vmath.vector3(1.4, 0.7, 1.0))
+		go.set(msg.url(nil, flag_id, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 1.0))
 		table.insert(self.flags, flag_id)
 	end
 
@@ -233,14 +276,17 @@ local function update_enemies(dt)
 
 			if not e.is_target then
 				go.set_position(vmath.vector3(e.x, e.y, e.z), e.root_id)
+				local px = range_data.player_pos.x - e.x
+				local pz = range_data.player_pos.z - e.z
+				local yaw = math.atan2(px, pz)
 				if e.prone then
-					go.set_rotation(vmath.quat_rotation_x(math.pi * 0.5), e.root_id)
+					go.set_rotation(vmath.quat_rotation_y(yaw) * vmath.quat_rotation_x(math.pi * 0.5), e.root_id)
 				else
-					go.set_rotation(vmath.quat(), e.root_id)
+					go.set_rotation(vmath.quat_rotation_y(yaw), e.root_id)
 				end
 			end
 
-			-- Scope glint pulsing when aiming at player (scaled with distance so it's readable)
+			-- Shader-based scope glint pulsing when aiming at player (billboarded starburst flare)
 			if e.glint_id then
 				e.glint_timer = e.glint_timer - dt
 				local pulse_dur = e.camo and 0.90 or 0.75
@@ -251,10 +297,12 @@ local function update_enemies(dt)
 				if show_glint then
 					local pulse = math.sin((e.glint_timer / pulse_dur) * math.pi)
 					local dist = math.abs(e.z - range_data.player_pos.z)
-					local s = (0.55 + dist * 0.0022) * pulse
-					go.set_scale(vmath.vector3(s / 0.55, s / 0.90, s / 0.30), e.glint_id)
+					local s = (0.55 + dist * 0.0022) * (0.4 + 0.6 * pulse)
+					go.set_scale(vmath.vector3(s / 0.55, s / 0.90, 1.0), e.glint_id)
+					go.set(msg.url(nil, e.glint_id, "model"), "tint", vmath.vector4(1.0, 0.96, 0.80, pulse))
 				else
 					go.set_scale(vmath.vector3(0.001, 0.001, 0.001), e.glint_id)
+					go.set(msg.url(nil, e.glint_id, "model"), "tint", vmath.vector4(1.0, 0.96, 0.80, 0.0))
 				end
 			end
 
@@ -287,6 +335,7 @@ local function update_enemies(dt)
 		else
 			if e.glint_id then
 				go.set_scale(vmath.vector3(0.001, 0.001, 0.001), e.glint_id)
+				go.set(msg.url(nil, e.glint_id, "model"), "tint", vmath.vector4(1.0, 0.96, 0.80, 0.0))
 			end
 			-- Fall over backwards on death / bullseye hit and stay down
 			e.fall_angle = math.min(math.pi * 0.5, e.fall_angle + dt * 5.0)
@@ -325,14 +374,24 @@ function update(self, dt)
 		range_data.level_cleared = true
 	end
 
-	self.flag_time = self.flag_time + dt
 	local wx, wz, spd = range_data.get_wind()
-	local strength = math.min(1.0, spd / 12.0)
-	local yaw = 0.0
+	local target_strength = math.min(1.0, spd / 12.0)
+	local target_yaw = self.flag_yaw or 0.0
 	if spd > 0.05 then
-		yaw = math.atan2(-wz, wx)
+		target_yaw = math.atan2(-wz, wx)
 	end
-	local rot = vmath.quat_rotation_y(yaw)
+	if self.flag_strength == nil then
+		self.flag_strength = target_strength
+		self.flag_yaw = target_yaw
+	end
+	local blend = 1.0 - math.exp(-dt * 0.75)
+	self.flag_strength = self.flag_strength + (target_strength - self.flag_strength) * blend
+	-- Shortest-angle wrap so the flag never spins the long way around when wind reverses
+	local dyaw = (target_yaw - self.flag_yaw + math.pi) % (2.0 * math.pi) - math.pi
+	self.flag_yaw = self.flag_yaw + dyaw * blend
+	local strength = self.flag_strength
+	self.flag_time = self.flag_time + dt * (0.65 + strength * 0.9)
+	local rot = vmath.quat_rotation_y(self.flag_yaw)
 
 	for _, flag_id in ipairs(self.flags) do
 		go.set_rotation(rot, flag_id)

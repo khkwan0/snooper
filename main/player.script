@@ -93,6 +93,9 @@ function init(self)
 
 	self.breath_max = 5.0
 	self.breath_left = self.breath_max
+	self.heartbeat_timer = 0.0
+	self.was_holding_breath = false
+	self.hit_slow_timer = 0.0
 	self.sway_time = 0.0
 	self.move_speed_ratio = 0.0
 	self.braced = false
@@ -211,7 +214,7 @@ local function spawn_muzzle_flash(self, pos, base_scale)
 		id = id,
 		base_scale = base_scale,
 		age = 0.0,
-		max_age = 0.09,
+		max_age = 0.045,
 	})
 end
 
@@ -368,9 +371,23 @@ local function fire_shot(self)
 			msg.post(msg.url(nil, bullet_id, "glow"), "disable")
 			msg.post(msg.url(nil, bullet_id, "ripple"), "disable")
 			local kc_bid = factory.create("#kc_bullet_factory", start_pos, bullet_rot, nil, vmath.vector3(0.38, 0.38, 0.52))
+			-- Spawn frozen 3D bullets with frozen shockwaves at the front of any in-flight enemy tracers
+			local frozen_enemy_bullets = {}
+			for _, eb in ipairs(self.bullets) do
+				if eb.owner == "enemy" and eb.vel then
+					local eb_dir = vmath.normalize(eb.vel)
+					local eb_rot = quat_from_to_safe(vmath.vector3(0, 0, -1), eb_dir)
+					local e_kc_id = factory.create("#kc_bullet_factory", eb.pos, eb_rot, nil, vmath.vector3(0.38, 0.38, 0.52))
+					if e_kc_id then
+						go.set(msg.url(nil, e_kc_id, "shockwave"), "uv_scale", vmath.vector4(0.0, 1.0, 0.0, 0.0))
+						table.insert(frozen_enemy_bullets, e_kc_id)
+					end
+				end
+			end
 			self.killcam = {
 				bullet = new_bullet,
 				kc_bullet_id = kc_bid,
+				frozen_enemy_bullets = frozen_enemy_bullets,
 				spin = 0.0,
 				muzzle_pos = vmath.vector3(start_pos),
 				target_pos = kc_target,
@@ -454,24 +471,23 @@ end
 local function spawn_smoke_puff(self, pos, normal)
 	local n = normal or vmath.vector3(0, 1, 0)
 	local wx, wz = range_data.get_wind()
-	for i = 1, 3 do
-		local base_s = 0.04 + math.random() * 0.04
-		local offset = n * (0.04 + math.random() * 0.08)
-			+ vmath.vector3((math.random() - 0.5) * 0.10, (math.random() - 0.5) * 0.08, (math.random() - 0.5) * 0.10)
-		local id = factory.create("#bullet_factory", pos + offset, nil, nil, vmath.vector3(base_s, base_s, base_s))
+	-- Spawn many small camera-facing billboard puffs that rise upward and clear vertical surfaces
+	for i = 1, 10 do
+		local base_s = 0.08 + math.random() * 0.09
+		local offset = n * (0.06 + math.random() * 0.14)
+			+ vmath.vector3((math.random() - 0.5) * 0.12, (math.random() - 0.5) * 0.08, (math.random() - 0.5) * 0.12)
+		local id = factory.create("#dust_factory", pos + offset, nil, nil, vmath.vector3(base_s, base_s, 1.0))
 		if id then
-			local shade = 0.68 + math.random() * 0.18
-			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(shade, shade, shade * 0.98, 0.38))
-			msg.post(msg.url(nil, id, "glow"), "disable")
-			msg.post(msg.url(nil, id, "ripple"), "disable")
+			local shade = 0.72 + math.random() * 0.18
+			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(shade, shade * 0.94, shade * 0.84, 0.55))
 			table.insert(self.smoke, {
 				id = id,
 				pos = pos + offset,
-				vel = n * (0.35 + math.random() * 0.5)
-					+ vmath.vector3((math.random() - 0.5) * 0.45 + wx * 0.08, 0.35 + math.random() * 0.4, (math.random() - 0.5) * 0.45 + wz * 0.08),
+				vel = n * (0.45 + math.random() * 0.75)
+					+ vmath.vector3((math.random() - 0.5) * 0.55 + wx * 0.10, 0.75 + math.random() * 0.85, (math.random() - 0.5) * 0.55 + wz * 0.10),
 				base_scale = base_s,
 				age = 0.0,
-				max_age = 0.55 + math.random() * 0.35,
+				max_age = 0.65 + math.random() * 0.50,
 			})
 		end
 	end
@@ -488,11 +504,31 @@ local function update_smoke(self, dt)
 			local t = sm.age / sm.max_age
 			sm.pos = sm.pos + sm.vel * dt
 			sm.vel = sm.vel * math.exp(-2.2 * dt)
+			-- Keep small smoke billboards from clipping into vertical walls/blocks
+			for _, blk in ipairs(range_data.BLOCKS) do
+				local hx = blk.sx * 0.5 + 0.08
+				local hy = blk.sy * 0.5 + 0.08
+				local hz = blk.sz * 0.5 + 0.08
+				local dx = sm.pos.x - blk.cx
+				local dy = sm.pos.y - blk.cy
+				local dz = sm.pos.z - blk.cz
+				if math.abs(dx) < hx and math.abs(dy) < hy and math.abs(dz) < hz then
+					local px = hx - math.abs(dx)
+					local pz = hz - math.abs(dz)
+					if px < pz then
+						sm.pos.x = sm.pos.x + (dx >= 0 and px or -px)
+						sm.vel.x = -sm.vel.x * 0.3
+					else
+						sm.pos.z = sm.pos.z + (dz >= 0 and pz or -pz)
+						sm.vel.z = -sm.vel.z * 0.3
+					end
+				end
+			end
 			local s = sm.base_scale * (1.0 + t * 1.4) * (1.0 - t * 0.4)
 			go.set_position(sm.pos, sm.id)
-			go.set_scale(vmath.vector3(s, s, s), sm.id)
-			local fade = (1.0 - t) * 0.38
-			go.set(msg.url(nil, sm.id, "model"), "tint", vmath.vector4(0.72, 0.72, 0.70, fade))
+			go.set_scale(vmath.vector3(s, s, 1.0), sm.id)
+			local fade = (1.0 - t) * 0.48
+			go.set(msg.url(nil, sm.id, "model"), "tint", vmath.vector4(0.75, 0.72, 0.66, fade))
 		end
 	end
 end
@@ -505,10 +541,10 @@ local function spawn_sparks(self, pos, normal, count)
 	else
 		n = vmath.vector3(0, 1, 0)
 	end
-	local num = count or 7
+	local num = (count or 8) + 4
 	for i = 1, num do
-		local speed = 3.5 + math.random() * 5.5
-		local spread = vmath.vector3((math.random() - 0.5) * 1.4, (math.random() - 0.25) * 1.4, (math.random() - 0.5) * 1.4)
+		local speed = 3.2 + math.random() * 5.8
+		local spread = vmath.vector3((math.random() - 0.5) * 1.4, (math.random() - 0.20) * 1.4, (math.random() - 0.5) * 1.4)
 		local dir = n + spread
 		local dlen = vmath.length(dir)
 		if dlen > 0.0001 then
@@ -516,22 +552,18 @@ local function spawn_sparks(self, pos, normal, count)
 		else
 			dir = n
 		end
-		local vel = dir * speed
-		local rot = quat_from_to_safe(vmath.vector3(0, 0, 1), dir)
-		local spark_pos = pos + n * 0.03
-		local len = 0.06 + math.random() * 0.07
-		local id = factory.create("#bullet_factory", spark_pos, rot, nil, vmath.vector3(0.015, 0.015, len))
+		local spark_pos = pos + n * 0.05
+		local size = 0.06 + math.random() * 0.06
+		local id = factory.create("#spark_factory", spark_pos, nil, nil, vmath.vector3(size, size, 1.0))
 		if id then
-			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(1.0, 0.90, 0.40, 1.0))
-			msg.post(msg.url(nil, id, "glow"), "disable")
-			msg.post(msg.url(nil, id, "ripple"), "disable")
+			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(1.0, 0.92, 0.55, 1.0))
 			table.insert(self.sparks, {
 				id = id,
 				pos = spark_pos,
-				vel = vel,
-				len = len,
+				vel = dir * speed,
+				size = size,
 				age = 0.0,
-				max_age = 0.16 + math.random() * 0.20,
+				max_age = 0.22 + math.random() * 0.20,
 			})
 		end
 	end
@@ -549,14 +581,9 @@ local function update_sparks(self, dt)
 			sp.vel = sp.vel + vmath.vector3(0, -14.0, 0) * dt
 			sp.vel = sp.vel * math.exp(-1.5 * dt)
 			sp.pos = sp.pos + sp.vel * dt
-			local vlen = vmath.length(sp.vel)
-			if vlen > 0.05 then
-				local rot = quat_from_to_safe(vmath.vector3(0, 0, 1), sp.vel / vlen)
-				go.set_rotation(rot, sp.id)
-			end
 			go.set_position(sp.pos, sp.id)
-			local s_len = sp.len * (1.0 - t * 0.65)
-			go.set_scale(vmath.vector3(0.015 * (1.0 - t * 0.5), 0.015 * (1.0 - t * 0.5), s_len), sp.id)
+			local s = (sp.size or 0.08) * (1.0 - t * 0.55)
+			go.set_scale(vmath.vector3(s, s, 1.0), sp.id)
 			go.set(msg.url(nil, sp.id, "model"), "tint", vmath.vector4(1.0, 0.90 - t * 0.58, 0.40 * (1.0 - t), 1.0 - t))
 		end
 	end
@@ -580,7 +607,8 @@ end
 
 local function spawn_enemy_bullet(self, shot)
 	local start_pos = vmath.vector3(shot.x, shot.y, shot.z)
-	local aim_drop_y = self.input.crouch and 0.20 or 0.35
+	-- Aim closer to center mass so enemies land both body shots and headshots
+	local aim_drop_y = self.input.crouch and 0.38 or 0.55
 	local target_pos = vmath.vector3(self.pos.x, self.pos.y - aim_drop_y, self.pos.z)
 	local to_player = target_pos - start_pos
 	local dist = vmath.length(to_player)
@@ -607,11 +635,11 @@ local function spawn_enemy_bullet(self, shot)
 	local right_dir = vmath.normalize(vmath.cross(los_dir, vmath.vector3(0, 1, 0)))
 	local up_dir = vmath.cross(right_dir, los_dir)
 
-	-- Exact ballistic elevation + tight sniper dispersion (~2.4 MOA)
+	-- Exact ballistic elevation + slightly wider sniper dispersion (~3.4 MOA)
 	local ratio = clamp((range_data.GRAVITY * dist) / (v0 * v0), -0.99, 0.99)
 	local theta_zero = 0.5 * math.asin(ratio)
-	local spread_yaw = (math.random() - 0.5) * 0.0014
-	local spread_pitch = (math.random() - 0.5) * 0.0014
+	local spread_yaw = (math.random() - 0.5) * 0.0020
+	local spread_pitch = (math.random() - 0.5) * 0.0020
 	local q_elev = vmath.quat_axis_angle(right_dir, theta_zero + spread_pitch)
 	local q_yaw = vmath.quat_axis_angle(up_dir, spread_yaw)
 	local launch_dir = vmath.normalize(vmath.rotate(q_yaw * q_elev, los_dir))
@@ -712,6 +740,7 @@ local function update_bullets(self, dt)
 
 	for i = #self.bullets, 1, -1 do
 		local b = self.bullets[i]
+		if not (self.killcam and b.owner == "enemy") then
 		local hit = nil
 
 		for _ = 1, sub_steps do
@@ -782,7 +811,9 @@ local function update_bullets(self, dt)
 				local dmg = hit.is_headshot and 75 or 25
 				self.player_hp = math.max(0, self.player_hp - dmg)
 				self.recoil_pitch = self.recoil_pitch + (hit.is_headshot and 0.045 or 0.025)
-				sound.play("#sfx_hit_ground", { gain = hit.is_headshot and 1.0 or 0.85 })
+				sound.play("#sfx_hit_ground", { gain = 1.0, speed = hit.is_headshot and 0.65 or 0.55 })
+				sound.play("#sfx_heartbeat", { gain = 1.0, speed = 1.1 })
+				self.hit_slow_timer = 3.0
 				if self.player_hp <= 0 then
 					range_data.player_alive = false
 					self.scoped = false
@@ -974,6 +1005,7 @@ local function update_bullets(self, dt)
 				go.set_rotation(quat_from_to_safe(vmath.vector3(0, 0, -1), dir), b.id)
 			end
 		end
+		end
 	end
 
 	-- Update fading tracer arc trail
@@ -999,8 +1031,16 @@ function update(self, dt)
 	if self.killcam then
 		range_data.killcam_active = true
 		local kc = self.killcam
-		if kc.miss then
+		local function clear_kc_objects()
 			if kc.kc_bullet_id then go.delete(kc.kc_bullet_id, true) end
+			if kc.frozen_enemy_bullets then
+				for _, fid in ipairs(kc.frozen_enemy_bullets) do
+					go.delete(fid, true)
+				end
+			end
+		end
+		if kc.miss then
+			clear_kc_objects()
 			go.set_position(kc.saved_pos)
 			go.set("#camera", "fov", kc.saved_fov)
 			range_data.killcam_active = false
@@ -1030,6 +1070,7 @@ function update(self, dt)
 				end
 			end
 			if kc.miss then
+				clear_kc_objects()
 				go.set_position(kc.saved_pos)
 				go.set("#camera", "fov", kc.saved_fov)
 				range_data.killcam_active = false
@@ -1171,7 +1212,7 @@ function update(self, dt)
 		update_delayed_sounds(self, scaled_dt)
 
 		if (kc.impact and kc.hold >= 2.0) or (not kc.impact and kc.elapsed >= 45.0) then
-			if kc.kc_bullet_id then go.delete(kc.kc_bullet_id, true) end
+			clear_kc_objects()
 			go.set_position(kc.saved_pos)
 			go.set("#camera", "fov", kc.saved_fov)
 			range_data.killcam_active = false
@@ -1310,9 +1351,23 @@ function update(self, dt)
 	local holding_breath = self.scoped and self.input.breath and self.breath_left > 0.05
 	if holding_breath then
 		self.breath_left = math.max(0.0, self.breath_left - dt)
+		-- Heartbeat slows down as breath is held longer (0.70s -> 1.35s between beats)
+		self.heartbeat_timer = self.heartbeat_timer - dt
+		if self.heartbeat_timer <= 0.0 then
+			local progress = 1.0 - (self.breath_left / self.breath_max)
+			sound.play("#sfx_heartbeat", { gain = 0.55 + progress * 0.35, speed = 1.0 - progress * 0.22 })
+			self.heartbeat_timer = 0.70 + progress * 0.65
+		end
 	else
+		if self.was_holding_breath then
+			-- Play inhale when Shift is released or breath timer runs out
+			local ran_out = self.breath_left <= 0.05
+			sound.play("#sfx_inhale", { gain = ran_out and 0.95 or 0.70, speed = ran_out and 0.92 or 1.05 })
+		end
 		self.breath_left = math.min(self.breath_max, self.breath_left + dt * 0.8)
+		self.heartbeat_timer = 0.0
 	end
+	self.was_holding_breath = holding_breath
 
 	-- Smooth ADS raise/lower blend (0 = hip, 1 = eye/scope)
 	local ads_target = self.scoped and 1.0 or 0.0
@@ -1363,6 +1418,10 @@ function update(self, dt)
 			spd = CROUCH_SPEED
 		elseif not self.scoped and self.input.breath then
 			spd = SPRINT_SPEED
+		end
+		if self.hit_slow_timer > 0.0 then
+			self.hit_slow_timer = math.max(0.0, self.hit_slow_timer - dt)
+			spd = spd * 0.5
 		end
 		self.pos.x = self.pos.x + move.x * spd * dt
 		self.pos.z = self.pos.z + move.z * spd * dt

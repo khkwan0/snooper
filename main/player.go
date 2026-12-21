@@ -65,6 +65,44 @@ embedded_components {
   ""
 }
 embedded_components {
+  id: "sfx_heartbeat"
+  type: "sound"
+  data: "sound: \"/assets/sounds/heartbeat.wav\"\n"
+  "gain: 0.85\n"
+  ""
+}
+embedded_components {
+  id: "sfx_inhale"
+  type: "sound"
+  data: "sound: \"/assets/sounds/inhale.wav\"\n"
+  "gain: 0.8\n"
+  ""
+}
+embedded_components {
+  id: "dust_factory"
+  type: "factory"
+  data: "prototype: \"/main/dust_puff.go\"\n"
+  ""
+}
+embedded_components {
+  id: "spark_factory"
+  type: "factory"
+  data: "prototype: \"/main/spark_sprite.go\"\n"
+  ""
+}
+embedded_components {
+  id: "dust_fx_factory"
+  type: "factory"
+  data: "prototype: \"/main/dust_fx.go\"\n"
+  ""
+}
+embedded_components {
+  id: "spark_fx_factory"
+  type: "factory"
+  data: "prototype: \"/main/spark_fx.go\"\n"
+  ""
+}
+embedded_components {
   id: "sfx_hit_ground"
   type: "sound"
   data: "sound: \"/assets/sounds/hit_ground.wav\"\n"
