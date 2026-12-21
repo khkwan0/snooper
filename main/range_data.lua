@@ -86,6 +86,8 @@ function M.reset_stats()
 	M.stats.shots_fired = 0
 	M.stats.hits = 0
 	M.stats.headshots = 0
+	M.stats.bullseyes = 0
+	M.stats.points = 0
 	M.stats.total_hit_dist = 0.0
 	M.stats.longest_headshot = 0.0
 	M.stats.level_time = 0.0
@@ -107,18 +109,20 @@ local function add_window_building(cx, cz, w, d, h, win_bottom_y, win_w, win_h, 
 	local wall_t = 0.6
 	local front_z = cz + d * 0.5 - wall_t * 0.5
 
-	-- Back & side solid core behind the front room (leaves a 2.5m deep room behind front wall)
+	-- Back & side solid core behind the front room (leaves a clean recessed dark room, zero Z-fighting)
 	local room_d = math.min(3.0, d * 0.4)
-	local core_d = d - room_d
+	local core_d = d - room_d - 0.4
 	if core_d > 0.5 then
-		add_block(cx, h * 0.5, cz - room_d * 0.5, w, h, core_d, r * 0.9, g * 0.9, b * 0.9)
+		add_block(cx, h * 0.5, cz - room_d * 0.5 - 0.4, w - 0.2, h, core_d, r * 0.22, g * 0.22, b * 0.24)
 	end
-	-- Side walls of front room
-	add_block(cx - w * 0.5 + wall_t * 0.5, h * 0.5, front_z - room_d * 0.5 + wall_t * 0.5, wall_t, h, room_d, r * 0.85, g * 0.85, b * 0.85)
-	add_block(cx + w * 0.5 - wall_t * 0.5, h * 0.5, front_z - room_d * 0.5 + wall_t * 0.5, wall_t, h, room_d, r * 0.85, g * 0.85, b * 0.85)
-	-- Interior floor under enemy
+	-- Side walls of front room (recessed strictly behind front_z so they never Z-fight the facade)
+	local side_d = math.max(0.4, room_d - wall_t)
+	local side_z = front_z - wall_t * 0.5 - side_d * 0.5
+	add_block(cx - w * 0.5 + wall_t * 0.5, h * 0.5, side_z, wall_t, h, side_d, r * 0.28, g * 0.28, b * 0.30)
+	add_block(cx + w * 0.5 - wall_t * 0.5, h * 0.5, side_z, wall_t, h, side_d, r * 0.28, g * 0.28, b * 0.30)
+	-- Interior floor under enemy (recessed strictly behind front wall)
 	if win_bottom_y > 0.3 then
-		add_block(cx, (win_bottom_y - 0.9) * 0.5, front_z - room_d * 0.5, w - wall_t * 2, math.max(0.2, win_bottom_y - 0.9), room_d, r * 0.7, g * 0.7, b * 0.7)
+		add_block(cx, (win_bottom_y - 0.9) * 0.5, side_z, w - wall_t * 2, math.max(0.2, win_bottom_y - 0.9), side_d, r * 0.25, g * 0.25, b * 0.27)
 	end
 
 	-- Front wall below window (sill)
@@ -189,7 +193,7 @@ local function build_level_1()
 	add_block(-5.0, 0.90, -2.2, 0.65, 0.32, 0.45, 0.26, 0.30, 0.18)
 
 	-- Gravel center track leading downrange
-	add_block(0.0, 0.01, -480.0, 6.0, 0.02, 940.0, 0.46, 0.42, 0.34)
+	-- Center dirt path is now rendered directly by the terrain3d shader (no flat slab)
 
 	-- Shooting range backstop berms along the sides and far end
 	add_block(-28.0, 2.5, -500.0, 4.0, 5.0, 1020.0, 0.42, 0.36, 0.28)
@@ -232,16 +236,17 @@ local function build_level_1()
 	-- Separate hill domes removed (replaced by clean ground plane for now)
 	M.HILLS = {}
 
-	-- Grass tufts scattered across the range field
+	-- Dense grass tufts scattered across the range field (wind indicators)
+	M.GRASS = {}
 	math.randomseed(777)
-	for i = 1, 90 do
-		local gx = (math.random() - 0.5) * 44.0
-		local gz = -14.0 - math.random() * 880.0
-		if math.abs(gx) > 3.6 then
-			local gh = 0.35 + math.random() * 0.45
-			local gw = 0.28 + math.random() * 0.25
+	for i = 1, 450 do
+		local gx = (math.random() - 0.5) * 50.0
+		local gz = -10.0 - math.random() * 880.0
+		if math.abs(gx) > 3.2 then
+			local gh = 0.50 + math.random() * 0.65
+			local gw = 0.65 + math.random() * 0.55
 			local s = 0.80 + math.random() * 0.40
-			add_block(gx, gh * 0.5, gz, gw, gh, gw, 0.22 * s, 0.36 * s, 0.16 * s)
+			table.insert(M.GRASS, { x = gx, z = gz, w = gw, h = gh, s = s })
 		end
 	end
 
@@ -297,11 +302,13 @@ local function build_level_2()
 	M.ENEMIES = {
 		{ name = "50m",  peek_x = -17.0, hide_x = -19.2, base_y = 3.2,  z = -47.2,  peek_dur = 3.2, hide_dur = 2.0 },
 		{ name = "100m", peek_x =  17.0, hide_x =  19.2, base_y = 5.5,  z = -97.2,  peek_dur = 3.4, hide_dur = 2.2 },
+		{ name = "150m ROOF", peek_x = -16.5, hide_x = -16.5, base_y = 19.5, z = -148.0, peek_dur = 3.0, hide_dur = 2.4, vertical_peek = true },
 		{ name = "200m", peek_x = -15.5, hide_x = -18.5, base_y = 8.0,  z = -196.2, peek_dur = 3.6, hide_dur = 2.2 },
 		{ name = "300m", peek_x =  18.0, hide_x =  20.8, base_y = 6.8,  z = -296.2, peek_dur = 3.8, hide_dur = 2.4 },
+		{ name = "380m ROOF", peek_x =  17.5, hide_x =  17.5, base_y = 22.0, z = -378.0, peek_dur = 3.4, hide_dur = 2.5, vertical_peek = true },
 		{ name = "450m", peek_x = -16.0, hide_x = -19.5, base_y = 11.0, z = -446.2, peek_dur = 4.0, hide_dur = 2.4 },
 		{ name = "650m", peek_x =  19.0, hide_x =  22.2, base_y = 8.5,  z = -645.5, peek_dur = 4.2, hide_dur = 2.5 },
-		{ name = "850m", peek_x =   0.0, hide_x =   3.8, base_y = 10.5, z = -844.5, peek_dur = 4.5, hide_dur = 2.5 },
+		{ name = "850m", peek_x =   0.0, hide_x =   3.8, base_y = 11.8, z = -845.5, peek_dur = 4.5, hide_dur = 2.5 },
 	}
 end
 
@@ -609,7 +616,7 @@ function M.check_segment_hit(p0, p1)
 	local best_t = best_hit and best_hit.t or 2.0
 
 	for _, e in ipairs(M.ENEMIES) do
-		if e.is_target then
+		if e.is_target and e.alive then
 			-- Full 2.0m x 2.0m ringed competition target AABB (front face at e.z + 0.12)
 			local t_min = vmath.vector3(e.x - 1.0, e.y - 1.0, e.z - 0.08)
 			local t_max = vmath.vector3(e.x + 1.0, e.y + 1.0, e.z + 0.14)
@@ -658,7 +665,7 @@ function M.check_segment_hit(p0, p1)
 					t = bt,
 				}
 			end
-		else
+		elseif not e.is_target then
 			-- Fallen enemy body blocks bullets so they don't pass through onto walls behind
 			local dead_min = vmath.vector3(e.x - 0.28, e.base_y, e.z - 0.80)
 			local dead_max = vmath.vector3(e.x + 0.28, e.base_y + 0.38, e.z + 1.30)

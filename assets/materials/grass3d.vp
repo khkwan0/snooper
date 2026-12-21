@@ -1,0 +1,43 @@
+uniform highp mat4 mtx_world;
+uniform highp mat4 mtx_worldview;
+uniform highp mat4 mtx_proj;
+uniform mediump vec4 uv_scale;
+
+attribute highp vec4 position;
+attribute mediump vec2 texcoord0;
+
+varying mediump vec2 var_texcoord0;
+varying mediump float var_height;
+
+void main()
+{
+    // uv_scale = (time, wind_x, wind_z, wind_strength)
+    float t = uv_scale.x;
+    float wx = uv_scale.y;
+    float wz = uv_scale.z;
+    float strength = uv_scale.w;
+
+    // Pin bottom (h = 0) firmly to the ground; higher/thinner segments bend progressively more (h^2.4)
+    float h = clamp(position.y + 0.5, 0.0, 1.0);
+    float bend = pow(h, 2.4);
+
+    vec4 wp = mtx_world * vec4(position.xyz, 1.0);
+    float phase = wp.x * 0.35 + wp.z * 0.18;
+    // Steady lean from constant wind + very subtle micro-flutter near the thin tips
+    float gust = 0.94 + 0.08 * sin(t * (1.8 + strength * 2.2) + phase);
+    float flutter = sin(t * (3.8 + strength * 4.5) + phase * 1.9 + h * 3.0) * 0.015 * strength;
+
+    vec3 local_pos = position.xyz;
+    // Project world-space wind (wx, 0, wz) onto this quad's local X/Z axes so every blade bends with the true wind
+    vec3 ax_x = normalize(mtx_world[0].xyz);
+    vec3 ax_z = normalize(mtx_world[2].xyz);
+    vec3 wind_world = vec3(wx, 0.0, wz) * (0.075 * gust) + vec3(flutter, 0.0, 0.0);
+    local_pos.x += dot(wind_world, ax_x) * bend;
+    local_pos.z += dot(wind_world, ax_z) * bend;
+    // Slight vertical droop as the upper segments bend over so blade length feels preserved
+    local_pos.y -= clamp(length(vec2(wx, wz)) * 0.012, 0.0, 0.14) * bend;
+
+    var_texcoord0 = texcoord0;
+    var_height = h;
+    gl_Position = mtx_proj * (mtx_worldview * vec4(local_pos, 1.0));
+}

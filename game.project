@@ -34,5 +34,11 @@ velocity_threshold = 100.0
 scale_mode = stretch
 
 [model]
-max_count = 1024
+max_count = 4096
+
+[collection]
+max_instances = 4096
+
+[graphics]
+max_draw_calls = 4096
 

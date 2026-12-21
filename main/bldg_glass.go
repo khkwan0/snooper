@@ -1,0 +1,15 @@
+embedded_components {
+  id: "model"
+  type: "model"
+  data: "mesh: \"/assets/meshes/box.glb\"\n"
+  "materials {\n"
+  "  name: \"default\"\n"
+  "  material: \"/assets/materials/concrete3d.material\"\n"
+  "  textures {\n"
+  "    sampler: \"tex0\"\n"
+  "    texture: \"/assets/textures/bldg_glass.png\"\n"
+  "  }\n"
+  "}\n"
+  "create_go_bones: false\n"
+  ""
+}

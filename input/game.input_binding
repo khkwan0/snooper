@@ -39,6 +39,10 @@ key_trigger {
   action: "breath"
 }
 key_trigger {
+  input: KEY_H
+  action: "toggle_hud"
+}
+key_trigger {
   input: KEY_C
   action: "crouch"
 }

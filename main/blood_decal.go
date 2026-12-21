@@ -1,0 +1,15 @@
+embedded_components {
+  id: "model"
+  type: "model"
+  data: "mesh: \"/assets/meshes/quad.glb\"\n"
+  "materials {\n"
+  "  name: \"default\"\n"
+  "  material: \"/assets/materials/shadow_quad.material\"\n"
+  "  textures {\n"
+  "    sampler: \"tex0\"\n"
+  "    texture: \"/assets/textures/blood_splatter.png\"\n"
+  "  }\n"
+  "}\n"
+  "create_go_bones: false\n"
+  ""
+}

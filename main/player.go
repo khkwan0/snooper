@@ -33,7 +33,7 @@ embedded_components {
 embedded_components {
   id: "gib_factory"
   type: "factory"
-  data: "prototype: \"/main/box_prop.go\"\n"
+  data: "prototype: \"/main/gib_sphere.go\"\n"
   ""
 }
 embedded_components {
@@ -79,6 +79,13 @@ embedded_components {
   ""
 }
 embedded_components {
+  id: "sfx_grunt"
+  type: "sound"
+  data: "sound: \"/assets/sounds/grunt.wav\"\n"
+  "gain: 0.9\n"
+  ""
+}
+embedded_components {
   id: "dust_factory"
   type: "factory"
   data: "prototype: \"/main/dust_puff.go\"\n"
@@ -100,6 +107,24 @@ embedded_components {
   id: "spark_fx_factory"
   type: "factory"
   data: "prototype: \"/main/spark_fx.go\"\n"
+  ""
+}
+embedded_components {
+  id: "blood_fx_factory"
+  type: "factory"
+  data: "prototype: \"/main/blood_fx.go\"\n"
+  ""
+}
+embedded_components {
+  id: "blood_decal_factory"
+  type: "factory"
+  data: "prototype: \"/main/blood_decal.go\"\n"
+  ""
+}
+embedded_components {
+  id: "muzzle_fx_factory"
+  type: "factory"
+  data: "prototype: \"/main/muzzle_fx.go\"\n"
   ""
 }
 embedded_components {

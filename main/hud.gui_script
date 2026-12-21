@@ -6,6 +6,9 @@ function init(self)
 	self.hip_crosshair = gui.get_node("hip_crosshair")
 	self.hud_top_left = gui.get_node("hud_top_left")
 	self.hud_shot = gui.get_node("hud_shot")
+	self.hud_hidden = false
+	local ok_ctrl, ctrl_node = pcall(gui.get_node, "hud_controls")
+	if ok_ctrl then self.hud_controls = ctrl_node end
 
 	-- True First Focal Plane (FFP) mil-dot nodes (1 mil = 1 mrad = 1 m at 1000 m)
 	-- Horizontal: +/-5 mils, Vertical: +5 down to -15 mils for long-range holdover
@@ -61,9 +64,95 @@ function init(self)
 	gui.set_font(self.kc_speed_node, "default")
 	gui.set_color(self.kc_speed_node, vmath.vector4(0.98, 0.88, 0.30, 1.0))
 	gui.set_enabled(self.kc_speed_node, false)
+
+	-- Live shot & accuracy stats on the right side
+	self.hud_stats = gui.new_text_node(vmath.vector3(1256, 610, 0), "SHOTS: 0\nHITS: 0 (0 BULL)\nTARGET ACC: 0.0%\nBULL ACC: 0.0%\nPTS: 0")
+	gui.set_font(self.hud_stats, "default")
+	gui.set_pivot(self.hud_stats, gui.PIVOT_NE)
+	gui.set_color(self.hud_stats, vmath.vector4(0.92, 0.96, 1.0, 0.92))
+
+	-- Full-screen semi-transparent red hit flash overlay
+	self.hit_red_overlay = gui.new_box_node(vmath.vector3(640, 360, 0), vmath.vector3(4096, 2048, 0))
+	gui.set_color(self.hit_red_overlay, vmath.vector4(0.82, 0.04, 0.04, 0.0))
+	gui.set_enabled(self.hit_red_overlay, false)
+
+	-- Full-screen death fade overlay (grey B&W veil -> solid black over 10 seconds)
+	self.death_overlay = gui.new_box_node(vmath.vector3(640, 360, 0), vmath.vector3(4096, 2048, 0))
+	gui.set_color(self.death_overlay, vmath.vector4(0.28, 0.28, 0.28, 0.0))
+	gui.set_enabled(self.death_overlay, false)
+
+	-- Circular red health pie gauge with a beating 3D heart icon inside (bottom-left above controls)
+	local hp_pos = vmath.vector3(74, 108, 0)
+	self.hp_bg = gui.new_pie_node(hp_pos, vmath.vector3(76, 76, 0))
+	gui.set_color(self.hp_bg, vmath.vector4(0.10, 0.12, 0.14, 0.82))
+	gui.set_fill_angle(self.hp_bg, 360.0)
+	gui.set_inner_radius(self.hp_bg, 0.0)
+
+	self.hp_fill = gui.new_pie_node(hp_pos, vmath.vector3(68, 68, 0))
+	gui.set_color(self.hp_fill, vmath.vector4(0.86, 0.12, 0.14, 0.92))
+	gui.set_fill_angle(self.hp_fill, 360.0)
+	gui.set_inner_radius(self.hp_fill, 0.0)
+
+	self.hp_heart = gui.new_box_node(hp_pos, vmath.vector3(40, 40, 0))
+	gui.set_pivot(self.hp_heart, gui.PIVOT_CENTER)
+	gui.set_texture(self.hp_heart, "scope")
+	gui.play_flipbook(self.hp_heart, "heart_icon")
+	self.hp_beat_t = 0.0
+	self.hp_display = 1.0
+
+	-- Glossy rifle cartridge icon & live ammo count next to the heart health gauge
+	self.ammo_icon = gui.new_box_node(vmath.vector3(150, 128, 0), vmath.vector3(28, 56, 0))
+	gui.set_texture(self.ammo_icon, "scope")
+	gui.play_flipbook(self.ammo_icon, "cartridge_icon")
+
+	self.ammo_count_node = gui.new_text_node(vmath.vector3(176, 128, 0), "5/5")
+	gui.set_font(self.ammo_count_node, "default")
+	gui.set_pivot(self.ammo_count_node, gui.PIVOT_W)
+	gui.set_scale(self.ammo_count_node, vmath.vector3(1.35, 1.35, 1.0))
+	gui.set_color(self.ammo_count_node, vmath.vector4(0.98, 0.90, 0.62, 1.0))
+
+	-- Clean sniper scope crosshair icon with symmetrical mil-dots & live zero distance below ammo count
+	local z_pos = vmath.vector3(150, 68, 0)
+	local z_col = vmath.vector4(0.20, 0.98, 0.32, 0.95)
+	self.zero_ring = gui.new_pie_node(z_pos, vmath.vector3(34, 34, 0))
+	gui.set_color(self.zero_ring, vmath.vector4(0.06, 0.08, 0.08, 0.85))
+	gui.set_fill_angle(self.zero_ring, 360.0)
+	gui.set_inner_radius(self.zero_ring, 0.0)
+	self.zero_ch_h = gui.new_box_node(z_pos, vmath.vector3(26, 2, 0))
+	gui.set_color(self.zero_ch_h, z_col)
+	self.zero_ch_v = gui.new_box_node(z_pos, vmath.vector3(2, 26, 0))
+	gui.set_color(self.zero_ch_v, z_col)
+	for _, off in ipairs({ -8, 8 }) do
+		local mh = gui.new_box_node(z_pos + vmath.vector3(off, 0, 0), vmath.vector3(2, 6, 0))
+		gui.set_color(mh, z_col)
+		local mv = gui.new_box_node(z_pos + vmath.vector3(0, off, 0), vmath.vector3(6, 2, 0))
+		gui.set_color(mv, z_col)
+	end
+	self.zero_text_node = gui.new_text_node(vmath.vector3(176, 68, 0), "100 m")
+	gui.set_font(self.zero_text_node, "default")
+	gui.set_pivot(self.zero_text_node, gui.PIVOT_W)
+	gui.set_scale(self.zero_text_node, vmath.vector3(1.15, 1.15, 1.0))
+	gui.set_color(self.zero_text_node, vmath.vector4(0.62, 0.98, 0.68, 1.0))
+
+	-- Zoom level readout shown only when scoped in
+	self.scope_zoom_node = gui.new_text_node(vmath.vector3(760, 210, 0), "1.0x")
+	gui.set_font(self.scope_zoom_node, "default")
+	gui.set_pivot(self.scope_zoom_node, gui.PIVOT_W)
+	gui.set_scale(self.scope_zoom_node, vmath.vector3(1.25, 1.25, 1.0))
+	gui.set_color(self.scope_zoom_node, vmath.vector4(0.25, 0.98, 0.38, 0.95))
+	gui.set_enabled(self.scope_zoom_node, false)
 end
 
 function on_input(self, action_id, action)
+	if action_id == hash("toggle_hud") and action.pressed then
+		self.hud_hidden = not self.hud_hidden
+		local show = not self.hud_hidden
+		gui.set_enabled(self.hud_top_left, show)
+		gui.set_enabled(self.hud_shot, show)
+		if self.hud_stats then gui.set_enabled(self.hud_stats, show) end
+		if self.hud_controls then gui.set_enabled(self.hud_controls, show) end
+		return true
+	end
 	if self.showing_clear and action_id == hash("fire") and action.pressed then
 		if gui.pick_node(self.next_btn, action.x, action.y) then
 			msg.post("player#player", "advance_level")
@@ -141,18 +230,12 @@ function on_message(self, message_id, message, sender)
 
 		local braced_txt = message.braced and "  [BRACED]" or ""
 		local info = string.format(
-			"LVL %d ([ / ])  |  HP: %d/%d  |  Zoom: %.1fx%s%s\nZero: %d m  |  Range (T): %s  |  Muzzle Vel: %d m/s\nWind (F): %s  |  Ammo: %s%s\nKill Cam (K): %s  |  Cursor: %s  |  Invert Y: %s (I)",
+			"LVL %d ([ / ])%s\nRange (T): %s  |  Muzzle Vel: %d m/s\nWind (F): %s%s\nKill Cam (K): %s  |  Cursor: %s  |  Invert Y: %s (I)",
 			message.level or 1,
-			message.player_hp or 100,
-			message.player_max_hp or 100,
-			message.zoom or 1.0,
-			scoped and " (SCOPED)" or " (HIP)",
 			braced_txt,
-			message.zero_dist or 100,
 			message.rangefinder or "--",
 			message.muzzle_vel or 600,
 			message.wind_label or "CALM (0 m/s)",
-			ammo_txt,
 			breath_txt,
 			message.killcam_mode or "HIT ONLY",
 			message.cursor_locked and "LOCKED (Tab/Esc)" or "UNLOCKED (Click)",
@@ -160,8 +243,79 @@ function on_message(self, message_id, message, sender)
 		)
 		gui.set_text(self.hud_top_left, info)
 
+		-- Update circular red health pie gauge (smoothly animated) & slower beating 3D heart icon
+		local hp = message.player_hp or 100
+		local hp_max = math.max(1, message.player_max_hp or 100)
+		local hp_ratio = math.max(0.0, math.min(1.0, hp / hp_max))
+		self.hp_display = (self.hp_display or hp_ratio) + (hp_ratio - (self.hp_display or hp_ratio)) * 0.10
+		gui.set_fill_angle(self.hp_fill, self.hp_display * 360.0)
+		local beat_spd = 2.2 + (1.0 - hp_ratio) * 2.4
+		self.hp_beat_t = self.hp_beat_t + 0.016 * beat_spd
+		local lub = math.max(0.0, math.sin(self.hp_beat_t)) ^ 6
+		local dub = math.max(0.0, math.sin(self.hp_beat_t - 0.55)) ^ 8 * 0.6
+		local hs = (hp > 0) and (1.0 + 0.20 * (lub + dub)) or 0.72
+		gui.set_scale(self.hp_heart, vmath.vector3(hs, hs, 1.0))
+
+		-- Update glossy cartridge ammo readout next to the heart
+		if message.reloading then
+			gui.set_text(self.ammo_count_node, "RELOAD")
+			gui.set_color(self.ammo_count_node, vmath.vector4(0.98, 0.72, 0.25, 1.0))
+		elseif (message.ammo or 0) <= 0 then
+			gui.set_text(self.ammo_count_node, string.format("0/%d (R)", message.mag_size or 5))
+			gui.set_color(self.ammo_count_node, vmath.vector4(0.95, 0.28, 0.22, 1.0))
+		else
+			gui.set_text(self.ammo_count_node, string.format("%d/%d", message.ammo or 0, message.mag_size or 5))
+			gui.set_color(self.ammo_count_node, vmath.vector4(0.98, 0.90, 0.62, 1.0))
+		end
+		gui.set_text(self.zero_text_node, string.format("%d m", message.zero_dist or 100))
+
+		-- Show zoom level text only while scoped in
+		gui.set_enabled(self.scope_zoom_node, scoped and not in_killcam)
+		if scoped then
+			gui.set_text(self.scope_zoom_node, string.format("%.1fx", message.zoom or 1.0))
+		end
+
 		if message.last_shot then
 			gui.set_text(self.hud_shot, message.last_shot)
+		end
+
+		local shots = message.shots_fired or 0
+		local hits = message.hits or 0
+		local is_range = (self.current_level == 1)
+		local special = is_range and (message.bullseyes or 0) or (message.headshots or 0)
+		local special_short = is_range and "BULL" or "HEAD"
+		local special_label = is_range and "BULL ACC" or "HEADSHOT ACC"
+		local pts = message.points or 0
+		local target_acc = shots > 0 and (hits / shots * 100.0) or 0.0
+		local special_acc = shots > 0 and (special / shots * 100.0) or 0.0
+		gui.set_text(self.hud_stats, string.format("SHOTS: %d\nHITS: %d (%d %s)\nTARGET ACC: %.1f%%\n%s: %.1f%%\nPTS: %d", shots, hits, special, special_short, target_acc, special_label, special_acc, pts))
+
+		-- Semi-transparent red hit flash overlay fading out
+		local hf = message.hit_flash or 0.0
+		if hf > 0.01 then
+			gui.set_enabled(self.hit_red_overlay, true)
+			gui.set_color(self.hit_red_overlay, vmath.vector4(0.82, 0.04, 0.04, hf))
+		else
+			gui.set_enabled(self.hit_red_overlay, false)
+		end
+
+		-- 10-second death fade: crimson red -> bright white
+		local dp = message.death_progress or 0.0
+		if dp > 0.001 then
+			gui.set_enabled(self.death_overlay, true)
+			if dp < 0.45 then
+				local k = dp / 0.45
+				gui.set_color(self.death_overlay, vmath.vector4(0.78, 0.06, 0.06, k * 0.92))
+			else
+				local k = (dp - 0.45) / 0.55
+				local r = 0.78 + (1.0 - 0.78) * k
+				local g = 0.06 + (1.0 - 0.06) * k
+				local b = 0.06 + (1.0 - 0.06) * k
+				local a = 0.92 + (1.0 - 0.92) * k
+				gui.set_color(self.death_overlay, vmath.vector4(r, g, b, a))
+			end
+		else
+			gui.set_enabled(self.death_overlay, false)
 		end
 	end
 end

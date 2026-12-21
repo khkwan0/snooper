@@ -4,7 +4,7 @@ local EYE_HEIGHT = 1.7
 local CROUCH_EYE_HEIGHT = 0.95
 local PLAYER_RADIUS = 0.42
 local WALK_SPEED = 6.5
-local CROUCH_SPEED = 3.5
+local CROUCH_SPEED = 2.0
 local SPRINT_SPEED = 10.5
 local JUMP_SPEED = 5.5
 local PLAYER_GRAVITY = 18.0
@@ -90,19 +90,28 @@ function init(self)
 	self.reload_timer = 0.0
 	self.fire_cooldown = 0.0
 	self.rifle_kick = 0.0
+	self.rifle_sway_yaw = 0.0
+	self.rifle_sway_pitch = 0.0
+	self.prev_aim_yaw = self.yaw
+	self.prev_aim_pitch = self.pitch
 
 	self.breath_max = 5.0
 	self.breath_left = self.breath_max
 	self.heartbeat_timer = 0.0
 	self.was_holding_breath = false
 	self.hit_slow_timer = 0.0
+	self.hit_heartbeat_timer = 0.0
+	self.impact_seq_active = false
+	self.impact_seq_time = 0.0
+	self.impact_grunt_played = false
+	self.hit_flash = 0.0
 	self.sway_time = 0.0
 	self.move_speed_ratio = 0.0
 	self.braced = false
 	self.rangefinder_text = "--"
 	self.slowmo_timer = 0.0
 	self.killcam = nil
-	self.killcam_mode_idx = 2 -- 1: HIT ONLY, 2: ALWAYS, 3: NEVER
+	self.killcam_mode_idx = 1 -- 1: HIT ONLY, 2: ALWAYS, 3: NEVER
 
 	self.cursor_locked = false
 	local saved = sys.load(SETTINGS_PATH)
@@ -121,6 +130,7 @@ function init(self)
 	self.bullets = {}
 	self.trails = {}
 	self.markers = {}
+	self.blood_decals = {}
 	self.gibs = {}
 	self.flashes = {}
 	self.smoke = {}
@@ -136,7 +146,7 @@ local function get_aim_rotation(self)
 	local sway_y = 0.0
 	if self.scoped then
 		local holding = self.input.breath and self.breath_left > 0.05
-		local base_amp = holding and 0.00025 or (self.braced and 0.00055 or (self.input.crouch and 0.0010 or 0.0018))
+		local base_amp = holding and 0.0 or (self.braced and 0.00055 or (self.input.crouch and 0.0010 or 0.0018))
 		local amp = base_amp * (1.0 + self.move_speed_ratio * 1.1)
 		sway_x = math.sin(self.sway_time * 1.35) * amp
 		sway_y = math.sin(self.sway_time * 2.55) * amp * 0.7
@@ -158,8 +168,19 @@ local function start_reload(self)
 end
 
 local function update_rifle_pose(self)
+	-- Smoothly tilt and yaw the rifle to follow the direction of aim
+	local dyaw = (self.yaw - (self.prev_aim_yaw or self.yaw))
+	local dpitch = (self.pitch - (self.prev_aim_pitch or self.pitch))
+	self.prev_aim_yaw = self.yaw
+	self.prev_aim_pitch = self.pitch
+	local target_sy = clamp(-dyaw * 2.2, -0.10, 0.10)
+	local target_sp = clamp(-dpitch * 1.8, -0.08, 0.08)
+	self.rifle_sway_yaw = (self.rifle_sway_yaw or 0.0) + (target_sy - (self.rifle_sway_yaw or 0.0)) * 0.22
+	self.rifle_sway_pitch = (self.rifle_sway_pitch or 0.0) + (target_sp - (self.rifle_sway_pitch or 0.0)) * 0.22
+
+	local sway_rot = vmath.quat_rotation_y(self.rifle_sway_yaw) * vmath.quat_rotation_x(self.rifle_sway_pitch) * vmath.quat_rotation_z(self.rifle_sway_yaw * 0.55)
 	local anim_pos = vmath.vector3(0, 0, self.rifle_kick * 0.08)
-	local anim_rot = vmath.quat_rotation_x(self.rifle_kick * 0.25)
+	local anim_rot = sway_rot * vmath.quat_rotation_x(self.rifle_kick * 0.25)
 
 	if self.reloading then
 		local p = 1.0 - (self.reload_timer / RELOAD_DURATION)
@@ -205,17 +226,39 @@ local function update_rifle_pose(self)
 end
 
 local function spawn_muzzle_flash(self, pos, base_scale)
-	local id = factory.create("#bullet_factory", pos, nil, nil, vmath.vector3(base_scale, base_scale, base_scale))
-	if not id then return end
-	go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(3.0, 2.4, 0.85, 1.0))
-	go.set(msg.url(nil, id, "glow"), "tint", vmath.vector4(1.0, 0.72, 0.22, 0.92))
-	msg.post(msg.url(nil, id, "ripple"), "disable")
-	table.insert(self.flashes, {
-		id = id,
-		base_scale = base_scale,
-		age = 0.0,
-		max_age = 0.045,
-	})
+	local s = (base_scale or 0.16)
+	-- Guaranteed-visible smoke puffs from the muzzle tip (#dust_factory)
+	for i = 1, 6 do
+		local ps = s * (0.55 + math.random() * 0.55)
+		local ppos = pos + vmath.vector3((math.random() - 0.5) * 0.08, (math.random() - 0.5) * 0.08, (math.random() - 0.5) * 0.08)
+		local pid = factory.create("#dust_factory", ppos, nil, nil, vmath.vector3(ps, ps, 1.0))
+		if pid then
+			go.set(msg.url(nil, pid, "model"), "tint", vmath.vector4(0.88, 0.84, 0.78, 0.65))
+			table.insert(self.smoke, {
+				id = pid,
+				pos = ppos,
+				vel = vmath.vector3((math.random() - 0.5) * 0.9, 0.25 + math.random() * 0.5, (math.random() - 0.5) * 0.9),
+				base_scale = ps,
+				age = 0.0,
+				max_age = 0.65 + math.random() * 0.4,
+			})
+		end
+	end
+	-- Bright golden-orange muzzle blast streaks (#spark_factory)
+	for i = 1, 8 do
+		local sid = factory.create("#spark_factory", pos, nil, nil, vmath.vector3(0.018, 0.22, 1.0))
+		if sid then
+			go.set(msg.url(nil, sid, "model"), "tint", vmath.vector4(3.5, 2.3, 0.6, 1.0))
+			table.insert(self.sparks, {
+				id = sid,
+				pos = pos,
+				vel = vmath.vector3((math.random() - 0.5) * 3.5, (math.random() - 0.5) * 2.5, (math.random() - 0.5) * 3.5),
+				size = 0.018,
+				age = 0.0,
+				max_age = 0.14 + math.random() * 0.10,
+			})
+		end
+	end
 end
 
 local function update_flashes(self, dt)
@@ -276,11 +319,6 @@ local function fire_shot(self)
 
 	local start_pos = self.pos + los_dir * 0.8
 	local launch_dir = bore_dir
-	if not self.scoped then
-		start_pos = self.pos + los_dir * 1.1 + right_dir * 0.18 - up_dir * 0.14
-		local conv_pt = self.pos + bore_dir * math.max(zero_d, 50.0)
-		launch_dir = vmath.normalize(conv_pt - start_pos)
-	end
 	if self.move_speed_ratio > 0.05 then
 		local max_spread = self.move_speed_ratio * (self.scoped and 0.0022 or 0.0055)
 		local sp_yaw = (math.random() - 0.5) * 2.0 * max_spread
@@ -370,20 +408,25 @@ local function fire_shot(self)
 			msg.post(msg.url(nil, bullet_id, "model"), "disable")
 			msg.post(msg.url(nil, bullet_id, "glow"), "disable")
 			msg.post(msg.url(nil, bullet_id, "ripple"), "disable")
-			local kc_bid = factory.create("#kc_bullet_factory", start_pos, bullet_rot, nil, vmath.vector3(0.38, 0.38, 0.52))
+			local kc_bid = factory.create("#kc_bullet_factory", start_pos, bullet_rot, nil, vmath.vector3(0.06, 0.06, 0.11))
 			-- Spawn frozen 3D bullets with frozen shockwaves at the front of any in-flight enemy tracers
 			local frozen_enemy_bullets = {}
 			for _, eb in ipairs(self.bullets) do
 				if eb.owner == "enemy" and eb.vel then
 					local eb_dir = vmath.normalize(eb.vel)
 					local eb_rot = quat_from_to_safe(vmath.vector3(0, 0, -1), eb_dir)
-					local e_kc_id = factory.create("#kc_bullet_factory", eb.pos, eb_rot, nil, vmath.vector3(0.38, 0.38, 0.52))
+					local e_kc_id = factory.create("#kc_bullet_factory", eb.pos, eb_rot, nil, vmath.vector3(0.06, 0.06, 0.11))
 					if e_kc_id then
 						go.set(msg.url(nil, e_kc_id, "shockwave"), "uv_scale", vmath.vector4(0.0, 1.0, 0.0, 0.0))
 						table.insert(frozen_enemy_bullets, e_kc_id)
 					end
 				end
 			end
+			-- Center the rifle on the firing axis in player local space before detaching for kill cam
+			msg.post("rifle", "enable")
+			go.set_position(vmath.vector3(0.025, -0.042, -0.118), "rifle")
+			go.set_rotation(RIFLE_BASE_ROT, "rifle")
+			go.set_parent("rifle", nil, true)
 			self.killcam = {
 				bullet = new_bullet,
 				kc_bullet_id = kc_bid,
@@ -410,17 +453,17 @@ local function fire_shot(self)
 	range_data.stats.shots_fired = range_data.stats.shots_fired + 1
 	self.recoil_pitch = self.recoil_pitch + (self.scoped and 0.008 or 0.018)
 	self.rifle_kick = 1.0
-	if not self.scoped then
-		spawn_muzzle_flash(self, start_pos, 0.22)
+	if (not self.scoped) or self.killcam then
+		spawn_muzzle_flash(self, start_pos, 0.16)
 	end
 	sound.play("#sfx_fire")
 end
 
 local function spawn_gibs(self, pos, floor_y)
 	for i = 1, 26 do
-		local sx = 0.05 + math.random() * 0.10
-		local sy = 0.04 + math.random() * 0.09
-		local sz = 0.05 + math.random() * 0.10
+		local sx = 0.025 + math.random() * 0.030
+		local sy = 0.020 + math.random() * 0.028
+		local sz = 0.025 + math.random() * 0.030
 		local start_p = pos + vmath.vector3((math.random() - 0.5) * 0.25, (math.random() - 0.5) * 0.20, (math.random() - 0.5) * 0.25)
 		local id = factory.create("#gib_factory", start_p, nil, nil, vmath.vector3(sx, sy, sz))
 		if id then
@@ -453,12 +496,68 @@ local function update_gibs(self, dt)
 		else
 			g.vel.y = g.vel.y - range_data.GRAVITY * dt
 			g.pos = g.pos + g.vel * dt
+			local removed = false
 			if g.pos.y <= g.floor_y + 0.05 then
 				g.pos.y = g.floor_y + 0.05
-				g.vel.y = math.abs(g.vel.y) * 0.32
-				g.vel.x = g.vel.x * 0.65
-				g.vel.z = g.vel.z * 0.65
-				g.spin = g.spin * 0.5
+				if not g.splattered then
+					g.splattered = true
+					local s = 0.44 + math.random() * 0.42
+					local did = factory.create("#blood_decal_factory", vmath.vector3(g.pos.x, g.floor_y + 0.034, g.pos.z), vmath.quat_rotation_x(-math.pi * 0.5) * vmath.quat_rotation_z(math.random() * 6.283), nil, vmath.vector3(s, s, 1.0))
+					if did then
+						go.set(msg.url(nil, did, "model"), "tint", vmath.vector4(0.85 + math.random() * 0.15, 0.85, 0.85, 0.96))
+						table.insert(self.blood_decals, { id = did, age = 0.0, max_age = g.permanent_blood and math.huge or 10.0 })
+					end
+					go.delete(g.id, true)
+					table.remove(self.gibs, i)
+					removed = true
+				end
+			end
+			-- Check gib collision against barriers/blocks and leave a blood splatter decal on the face
+			if not g.wall_splattered then
+				for _, blk in ipairs(range_data.BLOCKS) do
+					local hx = blk.sx * 0.5 + 0.06
+					local hy = blk.sy * 0.5 + 0.06
+					local hz = blk.sz * 0.5 + 0.06
+					local dx = g.pos.x - blk.cx
+					local dy = g.pos.y - blk.cy
+					local dz = g.pos.z - blk.cz
+					if math.abs(dx) < hx and math.abs(dy) < hy and math.abs(dz) < hz then
+						g.wall_splattered = true
+						local px = hx - math.abs(dx)
+						local py = hy - math.abs(dy)
+						local pz = hz - math.abs(dz)
+						local n, sp
+						local s = 0.22 + math.random() * 0.24
+						if py <= px and py <= pz and dy > 0 then
+							-- Hit top horizontal face of barrier: lay the blood pool flat on top
+							n = vmath.vector3(0, 1, 0)
+							sp = vmath.vector3(g.pos.x, blk.cy + blk.sy * 0.5 + 0.02, g.pos.z)
+							g.vel.y = math.abs(g.vel.y) * 0.25
+						elseif px < pz then
+							local sgn = dx >= 0 and 1.0 or -1.0
+							n = vmath.vector3(sgn, 0, 0)
+							local clamp_y = math.min(g.pos.y, blk.cy + blk.sy * 0.5 - s * 0.5)
+							sp = vmath.vector3(blk.cx + sgn * (blk.sx * 0.5 + 0.02), clamp_y, g.pos.z)
+							g.vel.x = -g.vel.x * 0.25
+						else
+							local sgn = dz >= 0 and 1.0 or -1.0
+							n = vmath.vector3(0, 0, sgn)
+							local clamp_y = math.min(g.pos.y, blk.cy + blk.sy * 0.5 - s * 0.5)
+							sp = vmath.vector3(g.pos.x, clamp_y, blk.cz + sgn * (blk.sz * 0.5 + 0.02))
+							g.vel.z = -g.vel.z * 0.25
+						end
+						local ws = 0.42 + math.random() * 0.38
+						local did = factory.create("#blood_decal_factory", sp, quat_from_to_safe(vmath.vector3(0, 0, 1), n), nil, vmath.vector3(ws, ws, 1.0))
+						if did then
+							go.set(msg.url(nil, did, "model"), "tint", vmath.vector4(0.85 + math.random() * 0.15, 0.85, 0.85, 0.96))
+							table.insert(self.blood_decals, { id = did, age = 0.0, max_age = g.permanent_blood and math.huge or 10.0 })
+						end
+						go.delete(g.id, true)
+						table.remove(self.gibs, i)
+						removed = true
+						break
+					end
+				end
 			end
 			g.rot_angles = g.rot_angles + g.spin * dt
 			local r = vmath.quat_rotation_x(g.rot_angles.x) * vmath.quat_rotation_y(g.rot_angles.y) * vmath.quat_rotation_z(g.rot_angles.z)
@@ -541,10 +640,10 @@ local function spawn_sparks(self, pos, normal, count)
 	else
 		n = vmath.vector3(0, 1, 0)
 	end
-	local num = (count or 8) + 4
+	local num = (count or 10) + 6
 	for i = 1, num do
-		local speed = 3.2 + math.random() * 5.8
-		local spread = vmath.vector3((math.random() - 0.5) * 1.4, (math.random() - 0.20) * 1.4, (math.random() - 0.5) * 1.4)
+		local speed = 4.5 + math.random() * 7.5
+		local spread = vmath.vector3((math.random() - 0.5) * 1.5, (math.random() - 0.15) * 1.5, (math.random() - 0.5) * 1.5)
 		local dir = n + spread
 		local dlen = vmath.length(dir)
 		if dlen > 0.0001 then
@@ -552,18 +651,17 @@ local function spawn_sparks(self, pos, normal, count)
 		else
 			dir = n
 		end
-		local spark_pos = pos + n * 0.05
-		local size = 0.06 + math.random() * 0.06
-		local id = factory.create("#spark_factory", spark_pos, nil, nil, vmath.vector3(size, size, 1.0))
+		local spark_pos = pos + n * 0.08
+		local id = factory.create("#spark_factory", spark_pos, nil, nil, vmath.vector3(0.018, 0.28, 1.0))
 		if id then
-			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(1.0, 0.92, 0.55, 1.0))
+			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(3.2, 2.2, 0.65, 1.0))
 			table.insert(self.sparks, {
 				id = id,
 				pos = spark_pos,
 				vel = dir * speed,
-				size = size,
+				size = 0.018,
 				age = 0.0,
-				max_age = 0.22 + math.random() * 0.20,
+				max_age = 0.30 + math.random() * 0.24,
 			})
 		end
 	end
@@ -581,26 +679,37 @@ local function update_sparks(self, dt)
 			sp.vel = sp.vel + vmath.vector3(0, -14.0, 0) * dt
 			sp.vel = sp.vel * math.exp(-1.5 * dt)
 			sp.pos = sp.pos + sp.vel * dt
+			local vlen = vmath.length(sp.vel)
+			if vlen > 0.05 then
+				local rot = quat_from_to_safe(vmath.vector3(0, 1, 0), sp.vel / vlen)
+				go.set_rotation(rot, sp.id)
+			end
 			go.set_position(sp.pos, sp.id)
-			local s = (sp.size or 0.08) * (1.0 - t * 0.55)
-			go.set_scale(vmath.vector3(s, s, 1.0), sp.id)
-			go.set(msg.url(nil, sp.id, "model"), "tint", vmath.vector4(1.0, 0.90 - t * 0.58, 0.40 * (1.0 - t), 1.0 - t))
+			-- Stretch thin and long along velocity like real hot metal-on-metal spark streaks
+			local streak_len = math.max(0.06, math.min(0.45, vlen * 0.055)) * (1.0 - t * 0.5)
+			go.set_scale(vmath.vector3(0.010 * (1.0 - t * 0.4), streak_len, 1.0), sp.id)
+			go.set(msg.url(nil, sp.id, "model"), "tint", vmath.vector4(3.2, 2.2 - t * 1.4, 0.65 * (1.0 - t), 1.0 - t))
 		end
 	end
 end
 
-local function spawn_decal(self, pos, normal)
+local function spawn_decal(self, pos, normal, target_enemy)
 	local n = normal or vmath.vector3(0, 0, 1)
 	local rot = quat_from_to_safe(vmath.vector3(0, 0, 1), n)
 	local decal_pos = pos + n * 0.004
 	local decal_scale = vmath.vector3(0.22, 0.22, 1.0)
 	local id = factory.create("#marker_factory", decal_pos, rot, nil, decal_scale)
 	go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(0.88, 0.90, 0.92, 1.0))
-	table.insert(self.markers, id)
-	while #self.markers > MAX_DECALS do
-		local old = table.remove(self.markers, 1)
-		if old then
-			go.delete(old, true)
+	if target_enemy then
+		target_enemy.decals = target_enemy.decals or {}
+		table.insert(target_enemy.decals, id)
+	else
+		table.insert(self.markers, id)
+		while #self.markers > MAX_DECALS do
+			local old = table.remove(self.markers, 1)
+			if old then
+				go.delete(old, true)
+			end
 		end
 	end
 end
@@ -811,13 +920,61 @@ local function update_bullets(self, dt)
 				local dmg = hit.is_headshot and 75 or 25
 				self.player_hp = math.max(0, self.player_hp - dmg)
 				self.recoil_pitch = self.recoil_pitch + (hit.is_headshot and 0.045 or 0.025)
+				-- Impact thud ALWAYS plays immediately regardless of sequence state
 				sound.play("#sfx_hit_ground", { gain = 1.0, speed = hit.is_headshot and 0.65 or 0.55 })
-				sound.play("#sfx_heartbeat", { gain = 1.0, speed = 1.1 })
 				self.hit_slow_timer = 3.0
+				self.hit_flash = 0.55
+				-- Start non-overlapping sequence: thud (now) -> grunt (0.25s) -> 5s heartbeat (1.05s)
+				if not self.impact_seq_active and self.hit_heartbeat_timer <= 0.0 then
+					self.impact_seq_active = true
+					self.impact_seq_time = 0.0
+					self.impact_grunt_played = false
+				end
+				-- Play Defold particlefx blood burst spewing outward away from the camera
+				local aim_q = get_aim_rotation(self)
+				local cam_fwd = vmath.rotate(aim_q, vmath.vector3(0, 0, -1))
+				local cam_right = vmath.rotate(aim_q, vmath.vector3(1, 0, 0))
+				local cam_up = vmath.rotate(aim_q, vmath.vector3(0, 1, 0))
+				local blood_rot = quat_from_to_safe(vmath.vector3(0, 1, 0), cam_fwd)
+				local bid = factory.create("#blood_fx_factory", self.pos + cam_fwd * 0.45, blood_rot)
+				if bid then
+					particlefx.play(msg.url(nil, bid, "fx"), function(_, _, emitter, state)
+						if state == particlefx.EMITTER_STATE_SLEEPING then
+							go.delete(bid)
+						end
+					end)
+				end
+				-- Also spawn smaller, organic non-uniform bloody gibs that collide with ground/barriers and leave lasting stains
+				local gib_count = hit.is_headshot and 24 or 16
+				for gi = 1, gib_count do
+					local sx = 0.010 + math.random() * 0.012
+					local sy = 0.010 + math.random() * 0.012
+					local sz = 0.010 + math.random() * 0.012
+					local gpos = self.pos + cam_fwd * (0.45 + math.random() * 0.25)
+						+ cam_right * ((math.random() - 0.5) * 0.45)
+						+ cam_up * ((math.random() - 0.5) * 0.28)
+					local gid = factory.create("#gib_factory", gpos, nil, nil, vmath.vector3(sx, sy, sz))
+					if gid then
+						local red = 0.48 + math.random() * 0.42
+						go.set(msg.url(nil, gid, "model"), "tint", vmath.vector4(red, 0.02, 0.02, 1.0))
+						table.insert(self.gibs, {
+							id = gid,
+							pos = gpos,
+							vel = cam_fwd * (3.5 + math.random() * 5.0)
+								+ cam_right * ((math.random() - 0.5) * 3.8)
+								+ cam_up * (0.5 + math.random() * 2.4),
+							spin = vmath.vector3((math.random() - 0.5) * 14.0, (math.random() - 0.5) * 14.0, (math.random() - 0.5) * 14.0),
+							rot_angles = vmath.vector3(0, 0, 0),
+							floor_y = 0.0,
+							age = 0.0,
+							max_age = 2.6 + math.random() * 1.0,
+						})
+					end
+				end
 				if self.player_hp <= 0 then
 					range_data.player_alive = false
 					self.scoped = false
-					self.player_dead_timer = 3.2
+					self.player_dead_timer = 10.0
 					self.death_elapsed = 0.0
 					self.death_style = (math.random() < 0.5) and "kneel_slump" or "back"
 					self.death_side = (math.random() < 0.5) and 1.0 or -1.0
@@ -836,7 +993,7 @@ local function update_bullets(self, dt)
 						settled = false,
 					}
 					self.last_shot_text = string.format(
-						"%s BY %s ENEMY!\nRespawning in 3.2s...",
+						"%s BY %s ENEMY!\nRespawning in 10s...",
 						hit.is_headshot and "HEADSHOTTED" or "DOWNED",
 						b.enemy_name or "?"
 					)
@@ -866,6 +1023,12 @@ local function update_bullets(self, dt)
 					else
 						pts, ring_label = 10, "OUTER RING"
 					end
+					-- Record center (bullseye) and non-center ring hits plus accumulated points
+					range_data.stats.hits = (range_data.stats.hits or 0) + 1
+					range_data.stats.points = (range_data.stats.points or 0) + pts
+					if is_bull then
+						range_data.stats.bullseyes = (range_data.stats.bullseyes or 0) + 1
+					end
 					self.last_shot_text = string.format(
 						"%s [%s] +%d pts\nDist: %.1f m  |  From center: %.2f m",
 						ring_label,
@@ -874,12 +1037,20 @@ local function update_bullets(self, dt)
 						dist,
 						r
 					)
-					spawn_decal(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.05), vmath.vector3(0, 0, 1))
+					spawn_decal(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z), vmath.vector3(0, 0, 1), hit.enemy)
 					spawn_smoke_puff(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.06), vmath.vector3(0, 0, 1))
 					spawn_sparks(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.06), vmath.vector3(0, 0, 1), 6)
 					if is_bull then
 						hit.enemy.alive = false
-						spawn_gibs(self, hit.pos, hit.enemy.base_y)
+						-- If not in kill cam, remove target decals now; otherwise keep them visible until kill cam ends
+						if not (self.killcam and self.killcam.bullet == b) and hit.enemy.decals then
+							for _, did in ipairs(hit.enemy.decals) do
+								go.delete(did, true)
+							end
+							hit.enemy.decals = {}
+						end
+						-- Extra bright spark burst on bullseye (no blood gibs on targets)
+						spawn_sparks(self, vmath.vector3(hit.pos.x, hit.pos.y, hit.enemy.z + 0.08), vmath.vector3(0, 0, 1), 28)
 						sound.play("#sfx_hit_bullseye")
 					else
 						sound.play("#sfx_hit_target")
@@ -948,6 +1119,35 @@ local function update_bullets(self, dt)
 					end
 					if hit.is_headshot then
 						spawn_gibs(self, hit.pos, hit.enemy.base_y)
+						-- Also play Defold particlefx blood burst + permanent-stain gibs on enemy headshot
+						local bdir = vmath.normalize(b.vel or vmath.vector3(0, 0, -1))
+						local brot = quat_from_to_safe(vmath.vector3(0, 1, 0), bdir)
+						local bid = factory.create("#blood_fx_factory", hit.pos, brot)
+						if bid then
+							particlefx.play(msg.url(nil, bid, "fx"), function(_, _, emitter, state)
+								if state == particlefx.EMITTER_STATE_SLEEPING then
+									go.delete(bid)
+								end
+							end)
+						end
+						for gi = 1, 18 do
+							local gs = 0.008 + math.random() * 0.008
+							local gid = factory.create("#gib_factory", hit.pos, nil, nil, vmath.vector3(gs, gs, gs))
+							if gid then
+								go.set(msg.url(nil, gid, "model"), "tint", vmath.vector4(0.50 + math.random() * 0.38, 0.02, 0.02, 1.0))
+								table.insert(self.gibs, {
+									id = gid,
+									pos = hit.pos,
+									vel = bdir * (6.0 + math.random() * 7.5) + vmath.vector3((math.random() - 0.5) * 8.5, 2.5 + math.random() * 5.0, (math.random() - 0.5) * 8.5),
+									spin = vmath.vector3((math.random() - 0.5) * 14.0, (math.random() - 0.5) * 14.0, (math.random() - 0.5) * 14.0),
+									rot_angles = vmath.vector3(0, 0, 0),
+									floor_y = hit.enemy.base_y or 0.0,
+									permanent_blood = true,
+									age = 0.0,
+									max_age = 3.0,
+								})
+							end
+						end
 					end
 					sound.play(hit.is_headshot and "#sfx_hit_bullseye" or "#sfx_hit_target")
 				end
@@ -1044,7 +1244,18 @@ function update(self, dt)
 			go.set_position(kc.saved_pos)
 			go.set("#camera", "fov", kc.saved_fov)
 			range_data.killcam_active = false
+			-- Clean up any knocked-down target decals once kill cam finishes
+			for _, e in ipairs(range_data.ENEMIES) do
+				if e.is_target and not e.alive and e.decals then
+					for _, did in ipairs(e.decals) do
+						go.delete(did, true)
+					end
+					e.decals = {}
+				end
+			end
 			self.killcam = nil
+			go.set_parent("rifle", ".", false)
+			update_rifle_pose(self)
 			return
 		end
 		kc.elapsed = kc.elapsed + dt
@@ -1074,7 +1285,18 @@ function update(self, dt)
 				go.set_position(kc.saved_pos)
 				go.set("#camera", "fov", kc.saved_fov)
 				range_data.killcam_active = false
-				self.killcam = nil
+				-- Clean up any knocked-down target decals once kill cam finishes
+			for _, e in ipairs(range_data.ENEMIES) do
+				if e.is_target and not e.alive and e.decals then
+					for _, did in ipairs(e.decals) do
+						go.delete(did, true)
+					end
+					e.decals = {}
+				end
+			end
+			self.killcam = nil
+			go.set_parent("rifle", ".", false)
+			update_rifle_pose(self)
 				return
 			end
 		else
@@ -1108,6 +1330,8 @@ function update(self, dt)
 				local base_rot = quat_from_to_safe(vmath.vector3(0, 0, -1), fdir)
 				go.set_position(bpos, kc.kc_bullet_id)
 				go.set_rotation(base_rot * vmath.quat_rotation_z(kc.spin), kc.kc_bullet_id)
+				-- Hide shockwave until the kill-cam camera starts translating downrange (elapsed >= 2.0s)
+				msg.post(msg.url(nil, kc.kc_bullet_id, "shockwave"), (kc.elapsed >= 2.0) and "enable" or "disable")
 				go.set(msg.url(nil, kc.kc_bullet_id, "shockwave"), "uv_scale", vmath.vector4(kc.elapsed * 2.5, 1.0, 0.0, 0.0))
 			else
 				msg.post(kc.kc_bullet_id, "disable")
@@ -1178,13 +1402,23 @@ function update(self, dt)
 		kc.last_cam_pos = vmath.vector3(cam_pos)
 		go.set_position(cam_pos)
 		go.set_rotation(q_yaw * q_pitch)
-		go.set("#camera", "fov", math.rad(42.0))
-		msg.post("rifle", "disable")
+		-- Smoothly zoom in close to the bullet once the kill-cam camera starts translating (elapsed >= 2.0s)
+		local zt = clamp((kc.elapsed - 2.0) / 0.85, 0.0, 1.0)
+		local smooth_zt = zt * zt * (3.0 - 2.0 * zt)
+		local kc_fov = 42.0 - (42.0 - 18.0) * smooth_zt
+		go.set("#camera", "fov", math.rad(kc_fov))
+		msg.post("rifle", "enable")
 		local _, _, _, wind_label = range_data.get_wind()
 		msg.post("/hud#hud", "update_hud", {
 			scoped = false,
 			killcam = true,
 			killcam_speed = speed_scale,
+			shots_fired = range_data.stats.shots_fired,
+			hits = range_data.stats.hits,
+			bullseyes = range_data.stats.bullseyes or 0,
+			headshots = range_data.stats.headshots or 0,
+			points = range_data.stats.points or 0,
+			accuracy = range_data.stats.shots_fired > 0 and (range_data.stats.hits / range_data.stats.shots_fired * 100.0) or 0.0,
 			zoom = 1.0,
 			zero_dist = ZERO_LEVELS[self.zero_idx],
 			muzzle_vel = VEL_PRESETS[self.vel_idx],
@@ -1216,7 +1450,18 @@ function update(self, dt)
 			go.set_position(kc.saved_pos)
 			go.set("#camera", "fov", kc.saved_fov)
 			range_data.killcam_active = false
+			-- Clean up any knocked-down target decals once kill cam finishes
+			for _, e in ipairs(range_data.ENEMIES) do
+				if e.is_target and not e.alive and e.decals then
+					for _, did in ipairs(e.decals) do
+						go.delete(did, true)
+					end
+					e.decals = {}
+				end
+			end
 			self.killcam = nil
+			go.set_parent("rifle", ".", false)
+			update_rifle_pose(self)
 		end
 		return
 	else
@@ -1242,6 +1487,7 @@ function update(self, dt)
 			go.delete(id, true)
 		end
 		self.markers = {}
+	self.blood_decals = {}
 		self.last_shot_text = range_data.level_banner
 	end
 
@@ -1310,6 +1556,18 @@ function update(self, dt)
 			self.player_hp = self.player_max_hp
 			self.ammo = self.mag_size
 			self.reloading = false
+			self.hit_slow_timer = 0.0
+			self.hit_heartbeat_timer = 0.0
+			self.impact_seq_active = false
+			self.hit_flash = 0.0
+			-- Clear all player blood splatter decals on respawn (keep permanent enemy headshot decals)
+			for i = #self.blood_decals, 1, -1 do
+				local bd = self.blood_decals[i]
+				if bd.max_age ~= math.huge then
+					go.delete(bd.id, true)
+					table.remove(self.blood_decals, i)
+				end
+			end
 			self.input.forward = false
 			self.input.backward = false
 			self.input.left = false
@@ -1348,13 +1606,40 @@ function update(self, dt)
 	self.rifle_kick = self.rifle_kick * math.exp(-14.0 * dt)
 
 	-- Breath management
+	-- Advance single non-overlapping player impact sequence: thud -> grunt -> 5s heartbeat
+	if self.impact_seq_active then
+		self.impact_seq_time = self.impact_seq_time + dt
+		if not self.impact_grunt_played and self.impact_seq_time >= 0.25 then
+			self.impact_grunt_played = true
+			sound.play("#sfx_grunt", { gain = 0.95 })
+		end
+		if self.impact_seq_time >= 1.05 then
+			self.impact_seq_active = false
+			self.hit_heartbeat_timer = 5.0
+			self.heartbeat_timer = 0.0
+		end
+	end
+	if self.hit_flash > 0.0 then
+		self.hit_flash = math.max(0.0, self.hit_flash - dt * 0.42)
+	end
+	if self.hit_slow_timer > 0.0 then
+		self.hit_slow_timer = math.max(0.0, self.hit_slow_timer - dt)
+	end
+
 	local holding_breath = self.scoped and self.input.breath and self.breath_left > 0.05
-	if holding_breath then
-		self.breath_left = math.max(0.0, self.breath_left - dt)
+	if self.hit_heartbeat_timer > 0.0 then
+		self.hit_heartbeat_timer = math.max(0.0, self.hit_heartbeat_timer - dt)
+	end
+	if holding_breath or self.hit_heartbeat_timer > 0.0 then
+		if holding_breath then
+			self.breath_left = math.max(0.0, self.breath_left - dt)
+		else
+			self.breath_left = math.min(self.breath_max, self.breath_left + dt * 0.8)
+		end
 		-- Heartbeat slows down as breath is held longer (0.70s -> 1.35s between beats)
 		self.heartbeat_timer = self.heartbeat_timer - dt
 		if self.heartbeat_timer <= 0.0 then
-			local progress = 1.0 - (self.breath_left / self.breath_max)
+			local progress = holding_breath and (1.0 - (self.breath_left / self.breath_max)) or (1.0 - (self.hit_heartbeat_timer / 5.0))
 			sound.play("#sfx_heartbeat", { gain = 0.55 + progress * 0.35, speed = 1.0 - progress * 0.22 })
 			self.heartbeat_timer = 0.70 + progress * 0.65
 		end
@@ -1420,7 +1705,6 @@ function update(self, dt)
 			spd = SPRINT_SPEED
 		end
 		if self.hit_slow_timer > 0.0 then
-			self.hit_slow_timer = math.max(0.0, self.hit_slow_timer - dt)
 			spd = spd * 0.5
 		end
 		self.pos.x = self.pos.x + move.x * spd * dt
@@ -1494,6 +1778,14 @@ function update(self, dt)
 
 	update_bullets(self, dt)
 	update_gibs(self, dt)
+	for i = #self.blood_decals, 1, -1 do
+		local bd = self.blood_decals[i]
+		bd.age = bd.age + dt
+		if bd.age >= bd.max_age then
+			go.delete(bd.id, true)
+			table.remove(self.blood_decals, i)
+		end
+	end
 	update_smoke(self, dt)
 	update_sparks(self, dt)
 	update_flashes(self, dt)
@@ -1510,6 +1802,14 @@ function update(self, dt)
 	msg.post("/hud#hud", "update_hud", {
 		scoped = scope_overlay_on,
 		level_cleared = range_data.level_cleared,
+		shots_fired = range_data.stats.shots_fired,
+		hits = range_data.stats.hits,
+		bullseyes = range_data.stats.bullseyes or 0,
+		headshots = range_data.stats.headshots or 0,
+		points = range_data.stats.points or 0,
+		hit_flash = self.hit_flash or 0.0,
+		death_progress = (not range_data.player_alive) and clamp((self.death_elapsed or 0.0) / 10.0, 0.0, 1.0) or 0.0,
+		accuracy = range_data.stats.shots_fired > 0 and (range_data.stats.hits / range_data.stats.shots_fired * 100.0) or 0.0,
 		fov = self.current_fov,
 		zoom = target_zoom,
 		zero_dist = ZERO_LEVELS[self.zero_idx],
@@ -1653,6 +1953,7 @@ function on_input(self, action_id, action)
 			go.delete(id, true)
 		end
 		self.markers = {}
+	self.blood_decals = {}
 	elseif action_id == hash("invert_mouse") and action.pressed then
 		self.invert_mouse = not self.invert_mouse
 		sys.save(SETTINGS_PATH, { invert_mouse = self.invert_mouse })

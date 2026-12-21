@@ -1,0 +1,15 @@
+embedded_components {
+  id: "model"
+  type: "model"
+  data: "mesh: \"/assets/meshes/grass_quad.glb\"\n"
+  "materials {\n"
+  "  name: \"default\"\n"
+  "  material: \"/assets/materials/grass3d.material\"\n"
+  "  textures {\n"
+  "    sampler: \"tex0\"\n"
+  "    texture: \"/assets/textures/grass_tuft.png\"\n"
+  "  }\n"
+  "}\n"
+  "create_go_bones: false\n"
+  ""
+}

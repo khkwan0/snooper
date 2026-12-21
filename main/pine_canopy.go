@@ -4,7 +4,7 @@ embedded_components {
   data: "mesh: \"/assets/meshes/pine_canopy.glb\"\n"
   "materials {\n"
   "  name: \"default\"\n"
-  "  material: \"/assets/materials/world3d.material\"\n"
+  "  material: \"/assets/materials/tree3d.material\"\n"
   "  textures {\n"
   "    sampler: \"tex0\"\n"
   "    texture: \"/assets/textures/white.png\"\n"

@@ -226,7 +226,7 @@ nodes {
     z: 0.98
   }
   type: TYPE_TEXT
-  text: "LMB: Fire | RMB: Scope | Wheel: Zoom | C: Crouch | Q/E: Zero | 1/2/3: Vel | F: Wind | R: Reload | I: Invert Y | X: Clear | Tab: Cursor"
+  text: "LMB: Fire | RMB: Scope | Wheel: Zoom | C: Crouch | Q/E: Zero | 1/2/3: Vel | F: Wind | R: Reload | I: Invert Y | X: Clear | H: HUD | Tab: Cursor"
   font: "default"
   id: "hud_controls"
   pivot: PIVOT_SW

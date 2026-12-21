@@ -9,6 +9,8 @@ local function clear_level_objects(self)
 	self.level_props = {}
 	self.wind_particles = {}
 	self.tree_canopies = {}
+	self.beacons = {}
+	self.traffic_lights = {}
 end
 
 local function spawn_level(self, level_num)
@@ -17,8 +19,7 @@ local function spawn_level(self, level_num)
 		range_data.load_level(level_num)
 	end
 
-	-- Scale ground grid UVs so each tile is 2m x 2m on the 160m x 1200m terrain
-	go.set("/ground#model", "uv_scale", vmath.vector4(80.0, 600.0, 0.0, 0.0))
+	-- terrain3d.fp computes UVs in world space, so no uv_scale uniform is needed on /ground
 	if level_num == 3 then
 		go.set("/ground#model", "tint", vmath.vector4(0.18, 0.25, 0.14, 1.0)) -- Mossy forest floor
 		-- Drifting leaves / dust motes to visualize wind through the scope
@@ -44,15 +45,80 @@ local function spawn_level(self, level_num)
 			end
 		end
 	else
-		go.set("/ground#model", "tint", vmath.vector4(0.36, 0.42, 0.28, 1.0)) -- Target range grass/dirt
+		go.set("/ground#model", "tint", vmath.vector4(0.92, 0.94, 0.88, 1.0)) -- Natural grass/dirt ground texture
 	end
 
-	-- Spawn all level blocks (buildings/street cover or forest trees/bushes)
+	-- Shadow projection direction opposite our upper-right sky sun (0.45, 0.42, -0.78)
+	local sh_dx = -0.45 / 0.42 * 0.45
+	local sh_dz =  0.78 / 0.42 * 0.45
+	local flat_rot = vmath.quat_rotation_x(-math.pi * 0.5)
+
+	-- Show grass tufts only on level 1 (hide them on level 2+ urban/other levels)
+	if self.grass_tufts then
+		local grass_msg = (level_num == 1) and "enable" or "disable"
+		for _, gid in ipairs(self.grass_tufts) do
+			msg.post(msg.url(nil, gid, "model"), grass_msg)
+		end
+	end
+
+	-- Spawn all level blocks (use detailed Jersey concrete barriers, bump-mapped timber posts & canvas canopy)
 	for _, blk in ipairs(range_data.BLOCKS) do
-		local id = factory.create("#prop_factory", vmath.vector3(blk.cx, blk.cy, blk.cz), nil, nil, vmath.vector3(blk.sx, blk.sy, blk.sz))
+		local is_barrier = (math.abs(blk.cz - (-5.0)) < 0.2 and blk.sy <= 1.3 and blk.sx >= 1.5 and blk.sz <= 1.0)
+		local is_post = (level_num == 1 and math.abs(blk.sx - 0.32) < 0.05 and math.abs(blk.sy - 3.5) < 0.1 and math.abs(blk.sz - 0.32) < 0.05)
+		local is_canopy = (level_num == 1 and blk.sx > 12.0 and blk.cy > 3.2 and blk.sy < 0.5)
+		local is_crate = (level_num == 1 and math.abs(blk.cx) >= 4.8 and math.abs(blk.cx) <= 5.5 and blk.cz >= -3.0 and blk.cz <= -1.8)
+		local is_city_bldg = (level_num == 2 and blk.sy >= 4.0 and blk.sx >= 2.0 and blk.sz >= 0.4 and blk.sz <= 2.0)
+		local id
+		if is_barrier then
+			local rot = vmath.quat_rotation_y(math.pi * 0.5)
+			id = factory.create("#barrier_factory", vmath.vector3(blk.cx, blk.cy, blk.cz), rot, nil, vmath.vector3(blk.sz * 1.35, blk.sy, blk.sx))
+			if id then
+				go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(0.95, 0.95, 0.95, 1.0))
+			end
+		elseif is_post then
+			id = factory.create("#wood_post_factory", vmath.vector3(blk.cx, blk.cy, blk.cz), nil, nil, vmath.vector3(blk.sx, blk.sy, blk.sz))
+			if id then
+				go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(0.95, 0.92, 0.88, 1.0))
+			end
+		elseif is_canopy then
+			id = factory.create("#canopy_roof_factory", vmath.vector3(blk.cx, blk.cy, blk.cz), nil, nil, vmath.vector3(blk.sx, blk.sy, blk.sz))
+			if id then
+				go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(0.96, 0.96, 0.92, 1.0))
+			end
+		elseif is_crate then
+			id = factory.create("#ammo_crate_factory", vmath.vector3(blk.cx, blk.cy, blk.cz), nil, nil, vmath.vector3(blk.sx, blk.sy, blk.sz))
+			if id then
+				go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(0.96, 0.96, 0.92, 1.0))
+			end
+		elseif is_city_bldg then
+			local use_glass = (math.floor(math.abs(blk.cx + blk.cz)) % 2 == 0)
+			local fac = use_glass and "#bldg_glass_factory" or "#bldg_concrete_factory"
+			id = factory.create(fac, vmath.vector3(blk.cx, blk.cy, blk.cz), nil, nil, vmath.vector3(blk.sx, blk.sy, blk.sz))
+			if id then
+				go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(blk.r * 1.65, blk.g * 1.65, blk.b * 1.65, 1.0))
+			end
+		else
+			id = factory.create("#prop_factory", vmath.vector3(blk.cx, blk.cy, blk.cz), nil, nil, vmath.vector3(blk.sx, blk.sy, blk.sz))
+			if id then
+				go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(blk.r, blk.g, blk.b, 1.0))
+			end
+		end
 		if id then
-			go.set(msg.url(nil, id, "model"), "tint", vmath.vector4(blk.r, blk.g, blk.b, 1.0))
 			table.insert(self.level_props, id)
+		end
+
+		-- Cast soft projected ground shadow along the sun vector for props near the range
+		if blk.sx < 40.0 and blk.sz < 40.0 then
+			local sh_x = blk.cx + sh_dx * blk.cy
+			local sh_z = blk.cz + sh_dz * blk.cy
+			local sh_w = blk.sx * 1.18 + blk.sy * 0.18
+			local sh_d = blk.sz * 1.18 + blk.sy * 0.35
+			local sid = factory.create("#shadow_factory", vmath.vector3(sh_x, 0.028, sh_z), flat_rot, nil, vmath.vector3(sh_w, sh_d, 1.0))
+			if sid then
+				local alpha = is_canopy and 0.52 or 0.72
+				go.set(msg.url(nil, sid, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, alpha))
+				table.insert(self.level_props, sid)
+			end
 		end
 	end
 
@@ -65,13 +131,254 @@ local function spawn_level(self, level_num)
 		end
 	else
 		msg.post("/ground#model", "enable")
+		go.set("/ground#model", "tint", vmath.vector4(0.92, 0.94, 0.88, 0.0)) -- No dirt path on level 2+
+		if level_num == 2 and self.flags and self.flag_poles then
+			-- Ground every flag pole squarely on the exact rooftop height of level 2 buildings
+			local roof_spots = {
+				vmath.vector3(-17.0, 10.0, -50.0),
+				vmath.vector3( 17.0, 14.0, -100.0),
+			}
+			for i, rp in ipairs(roof_spots) do
+				if self.flag_poles[i] then
+					go.set_position(vmath.vector3(rp.x, rp.y + 2.1, rp.z), self.flag_poles[i])
+				end
+				if self.flags[i] then
+					go.set_position(vmath.vector3(rp.x, rp.y + 3.85, rp.z), self.flags[i])
+				end
+			end
+			-- Additional rooftop flags downrange at 200m, 300m, and 450m
+			local extra_roofs = {
+				vmath.vector3(-18.0,  8.0, -200.0),
+				vmath.vector3( 18.0, 16.0, -300.0),
+				vmath.vector3(-19.0, 11.0, -450.0),
+			}
+			for _, rp in ipairs(extra_roofs) do
+				local ep = factory.create("#prop_factory", vmath.vector3(rp.x, rp.y + 2.1, rp.z), nil, nil, vmath.vector3(0.08, 4.2, 0.08))
+				go.set(msg.url(nil, ep, "model"), "tint", vmath.vector4(0.25, 0.28, 0.32, 1.0))
+				table.insert(self.level_props, ep)
+				local ef = factory.create("#flag_factory", vmath.vector3(rp.x, rp.y + 3.85, rp.z), nil, nil, vmath.vector3(1.4, 0.7, 1.0))
+				go.set(msg.url(nil, ef, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 1.0))
+				table.insert(self.level_props, ef)
+				table.insert(self.flags, ef)
+			end
+		end
+		if level_num == 2 then
+			local pole_col = vmath.vector4(0.16, 0.18, 0.21, 1.0)
+			local lamp_glow = vmath.vector4(2.6, 2.2, 1.4, 1.0)
+			local road_col = vmath.vector4(0.13, 0.14, 0.16, 1.0)
+			local stripe_col = vmath.vector4(0.88, 0.86, 0.78, 1.0)
+
+			-- Uniformly spaced street lamps along both sides of the street
+			for lz = -40, -520, -60 do
+				for _, side in ipairs({ -1, 1 }) do
+					local lx = side * 11.2
+					local lp = factory.create("#prop_factory", vmath.vector3(lx, 3.75, lz), nil, nil, vmath.vector3(0.22, 7.5, 0.22))
+					go.set(msg.url(nil, lp, "model"), "tint", pole_col)
+					table.insert(self.level_props, lp)
+
+					local arm = factory.create("#prop_factory", vmath.vector3(lx - side * 1.4, 7.4, lz), nil, nil, vmath.vector3(2.8, 0.16, 0.16))
+					go.set(msg.url(nil, arm, "model"), "tint", pole_col)
+					table.insert(self.level_props, arm)
+
+					local bulb = factory.create("#prop_factory", vmath.vector3(lx - side * 2.5, 7.22, lz), nil, nil, vmath.vector3(0.55, 0.18, 0.35))
+					go.set(msg.url(nil, bulb, "model"), "tint", lamp_glow)
+					table.insert(self.level_props, bulb)
+				end
+			end
+
+			-- Cross-traffic road intersections with crosswalk markings and traffic lights
+			local intersections = { -120, -280, -440 }
+			local cross_road_col = vmath.vector4(0.22, 0.23, 0.26, 1.0)
+			local yellow_col = vmath.vector4(0.92, 0.78, 0.18, 1.0)
+			for _, iz in ipairs(intersections) do
+				-- Raised cleanly above sidewalks/curbs so the cross road renders unmistakably
+				local road = factory.create("#prop_factory", vmath.vector3(0.0, 0.25, iz), nil, nil, vmath.vector3(120.0, 0.06, 14.0))
+				go.set(msg.url(nil, road, "model"), "tint", cross_road_col)
+				table.insert(self.level_props, road)
+
+				-- Yellow center stripe along the cross road
+				local cline = factory.create("#prop_factory", vmath.vector3(0.0, 0.29, iz), nil, nil, vmath.vector3(120.0, 0.02, 0.35))
+				go.set(msg.url(nil, cline, "model"), "tint", yellow_col)
+				table.insert(self.level_props, cline)
+
+				-- Crosswalk stripes across main street
+				for cx = -9.0, 9.0, 3.0 do
+					local st_n = factory.create("#prop_factory", vmath.vector3(cx, 0.29, iz + 5.8), nil, nil, vmath.vector3(1.4, 0.02, 2.2))
+					go.set(msg.url(nil, st_n, "model"), "tint", stripe_col)
+					table.insert(self.level_props, st_n)
+					local st_s = factory.create("#prop_factory", vmath.vector3(cx, 0.29, iz - 5.8), nil, nil, vmath.vector3(1.4, 0.02, 2.2))
+					go.set(msg.url(nil, st_s, "model"), "tint", stripe_col)
+					table.insert(self.level_props, st_s)
+				end
+
+				-- Traffic light poles & signal heads at both near corners
+				for _, side in ipairs({ -1, 1 }) do
+					local tx = side * 11.8
+					local tz = iz + 7.2
+					local tp = factory.create("#prop_factory", vmath.vector3(tx, 3.2, tz), nil, nil, vmath.vector3(0.28, 6.4, 0.28))
+					go.set(msg.url(nil, tp, "model"), "tint", pole_col)
+					table.insert(self.level_props, tp)
+
+					local mast = factory.create("#prop_factory", vmath.vector3(tx - side * 2.6, 6.2, tz), nil, nil, vmath.vector3(5.2, 0.22, 0.22))
+					go.set(msg.url(nil, mast, "model"), "tint", pole_col)
+					table.insert(self.level_props, mast)
+
+					local hx = tx - side * 4.4
+					local head = factory.create("#prop_factory", vmath.vector3(hx, 5.8, tz + 0.15), nil, nil, vmath.vector3(0.65, 1.55, 0.45))
+					go.set(msg.url(nil, head, "model"), "tint", vmath.vector4(0.10, 0.11, 0.13, 1.0))
+					table.insert(self.level_props, head)
+
+					-- Circular glowing red, yellow, and green signal lenses (sits cleanly in front of housing)
+					local lens_r = factory.create("#lens_factory", vmath.vector3(hx, 6.25, tz + 0.46), nil, nil, vmath.vector3(0.36, 0.36, 0.14))
+					go.set(msg.url(nil, lens_r, "model"), "tint", vmath.vector4(2.4, 0.25, 0.20, 1.0))
+					table.insert(self.level_props, lens_r)
+					local lens_y = factory.create("#lens_factory", vmath.vector3(hx, 5.80, tz + 0.46), nil, nil, vmath.vector3(0.36, 0.36, 0.14))
+					go.set(msg.url(nil, lens_y, "model"), "tint", vmath.vector4(0.45, 0.38, 0.10, 1.0))
+					table.insert(self.level_props, lens_y)
+					local lens_g = factory.create("#lens_factory", vmath.vector3(hx, 5.35, tz + 0.46), nil, nil, vmath.vector3(0.36, 0.36, 0.14))
+					go.set(msg.url(nil, lens_g, "model"), "tint", vmath.vector4(0.12, 0.42, 0.18, 1.0))
+					table.insert(self.level_props, lens_g)
+					table.insert(self.traffic_lights, { r = lens_r, y = lens_y, g = lens_g, phase = (math.abs(iz) * 0.04) })
+				end
+			end
+
+			-- Dense urban skyline: textured glass/concrete towers with stepped terraces and rooftop antennae
+			local function spawn_tower(tx, tz, tw, th, td, idx)
+				local use_glass = (idx % 2 == 0)
+				local fac = use_glass and "#bldg_glass_factory" or "#bldg_concrete_factory"
+				local tint = use_glass and vmath.vector4(0.92, 0.96, 1.0, 1.0) or vmath.vector4(0.96, 0.94, 0.90, 1.0)
+				local tid = factory.create(fac, vmath.vector3(tx, th * 0.5, tz), nil, nil, vmath.vector3(tw, th, td))
+				go.set(msg.url(nil, tid, "model"), "tint", tint)
+				table.insert(self.level_props, tid)
+
+				local top_y = th
+				-- Add stepped upper terrace block on taller towers so they aren't monolithic
+				if th >= 68.0 then
+					local uh = 14.0 + (idx % 4) * 5.0
+					local uw = tw * 0.68
+					local ud = td * 0.68
+					local uid = factory.create(fac, vmath.vector3(tx, top_y + uh * 0.5, tz), nil, nil, vmath.vector3(uw, uh, ud))
+					go.set(msg.url(nil, uid, "model"), "tint", tint)
+					table.insert(self.level_props, uid)
+					top_y = top_y + uh
+				end
+				-- Add rooftop antenna + red aviation beacon on the tallest towers
+				if th >= 82.0 or (idx % 3 == 0 and th >= 65.0) then
+					local ah = 14.0 + (idx % 3) * 6.0
+					local ant = factory.create("#prop_factory", vmath.vector3(tx, top_y + ah * 0.5, tz), nil, nil, vmath.vector3(0.45, ah, 0.45))
+					go.set(msg.url(nil, ant, "model"), "tint", vmath.vector4(0.28, 0.30, 0.34, 1.0))
+					table.insert(self.level_props, ant)
+					local bcn = factory.create("#prop_factory", vmath.vector3(tx, top_y + ah + 0.5, tz), nil, nil, vmath.vector3(1.1, 1.1, 1.1))
+					go.set(msg.url(nil, bcn, "model"), "tint", vmath.vector4(3.0, 0.25, 0.20, 1.0))
+					table.insert(self.level_props, bcn)
+					self.beacons = self.beacons or {}
+					table.insert(self.beacons, { id = bcn, phase = idx * 1.37 })
+				end
+			end
+
+			local t_idx = 0
+			for bx = -180, 180, 22 do
+				t_idx = t_idx + 1
+				local bh = 55.0 + (math.abs(bx * 37) % 70)
+				-- Keep horizon blocker wall behind the 850m building so far snipers remain visible
+				local bz = -900.0 - (math.abs(bx * 13) % 45)
+				spawn_tower(bx, bz, 26.0, bh, 28.0, t_idx)
+			end
+			for bz = -30, -550, -38 do
+				for _, side in ipairs({ -1, 1 }) do
+					t_idx = t_idx + 1
+					local bx = side * (46.0 + (math.abs(bz * 7) % 24))
+					local bh = 44.0 + (math.abs(bz * 19 + side * 11) % 58)
+					spawn_tower(bx, bz, 24.0, bh, 32.0, t_idx)
+				end
+			end
+
+			-- Realistic parked cars along both curbs of the urban street
+			local car_colors = {
+				vmath.vector4(0.68, 0.70, 0.74, 1.0), -- Silver
+				vmath.vector4(0.16, 0.18, 0.22, 1.0), -- Charcoal
+				vmath.vector4(0.14, 0.26, 0.46, 1.0), -- Deep blue
+				vmath.vector4(0.52, 0.14, 0.14, 1.0), -- Burgundy
+				vmath.vector4(0.84, 0.85, 0.86, 1.0), -- White
+				vmath.vector4(0.18, 0.30, 0.22, 1.0), -- Dark green
+			}
+			local function add_car_part(parent, pos, scale, col)
+				local id = factory.create("#prop_factory", pos, nil, nil, scale)
+				go.set(msg.url(nil, id, "model"), "tint", col)
+				go.set_parent(id, parent, false)
+			end
+			local car_spots = {
+				{ x = -8.4, z = -26,  dir =  1 },
+				{ x =  8.4, z = -34,  dir = -1 },
+				{ x = -8.4, z = -76,  dir =  1 },
+				{ x =  8.4, z = -92,  dir = -1 },
+				{ x = -8.4, z = -152, dir =  1 },
+				{ x =  8.4, z = -178, dir = -1 },
+				{ x = -8.4, z = -224, dir =  1 },
+				{ x =  8.4, z = -252, dir = -1 },
+				{ x = -8.4, z = -318, dir =  1 },
+				{ x =  8.4, z = -354, dir = -1 },
+				{ x = -8.4, z = -402, dir =  1 },
+				{ x =  8.4, z = -482, dir = -1 },
+			}
+			local tire_col = vmath.vector4(0.08, 0.08, 0.09, 1.0)
+			local rim_col = vmath.vector4(0.70, 0.72, 0.76, 1.0)
+			local glass_col = vmath.vector4(0.12, 0.16, 0.22, 1.0)
+			local plate_col = vmath.vector4(0.92, 0.90, 0.84, 1.0)
+			local head_col = vmath.vector4(1.0, 0.96, 0.82, 1.0)
+			local tail_col = vmath.vector4(0.88, 0.10, 0.10, 1.0)
+			for i, cs in ipairs(car_spots) do
+				local body_col = car_colors[((i - 1) % #car_colors) + 1]
+				local rot = vmath.quat_rotation_y((cs.dir == 1) and 0.0 or math.pi)
+				-- Lower body root (high-reflectivity automotive clearcoat paint)
+				local root = factory.create("#car_body_factory", vmath.vector3(cs.x, 0.62, cs.z), rot, nil, vmath.vector3(1.0, 1.0, 1.0))
+				go.set(msg.url(nil, root, "model"), "tint", body_col)
+				go.set_scale(vmath.vector3(1.85, 0.72, 4.4), root)
+				table.insert(self.level_props, root)
+				-- Helper in root-unscaled coords
+				local function part(lx, ly, lz, sx, sy, sz, col)
+					add_car_part(root, vmath.vector3(lx / 1.85, ly / 0.72, lz / 4.4), vmath.vector3(sx / 1.85, sy / 0.72, sz / 4.4), col)
+				end
+				-- Glossy reflective cabin / greenhouse & tinted glass
+				local cab = factory.create("#car_body_factory", vmath.vector3(0.0, 0.66 / 0.72, -0.18 / 4.4), nil, nil, vmath.vector3(1.56 / 1.85, 0.60 / 0.72, 2.25 / 4.4))
+				go.set(msg.url(nil, cab, "model"), "tint", body_col)
+				go.set_parent(cab, root, false)
+				part(0.0, 0.65, -0.18, 1.60, 0.44, 2.02, glass_col)
+				part(0.0, 0.65, -0.18, 1.44, 0.44, 2.30, glass_col)
+				-- Side mirrors
+				part(-1.02, 0.42, 0.65, 0.24, 0.14, 0.18, body_col)
+				part( 1.02, 0.42, 0.65, 0.24, 0.14, 0.18, body_col)
+				-- 4 wheels (tires + alloy rims)
+				for _, wx in ipairs({ -0.92, 0.92 }) do
+					for _, wz in ipairs({ -1.38, 1.38 }) do
+						part(wx, -0.28, wz, 0.24, 0.66, 0.66, tire_col)
+						part(wx + (wx > 0 and 0.11 or -0.11), -0.28, wz, 0.05, 0.38, 0.38, rim_col)
+					end
+				end
+				-- Headlights (+Z front) & taillights (-Z rear)
+				part(-0.62, 0.08,  2.21, 0.42, 0.18, 0.06, head_col)
+				part( 0.62, 0.08,  2.21, 0.42, 0.18, 0.06, head_col)
+				part(-0.62, 0.10, -2.21, 0.46, 0.18, 0.06, tail_col)
+				part( 0.62, 0.10, -2.21, 0.46, 0.18, 0.06, tail_col)
+				-- Front & rear license plates
+				part(0.0, -0.14,  2.22, 0.52, 0.16, 0.04, plate_col)
+				part(0.0, -0.12, -2.22, 0.52, 0.16, 0.04, plate_col)
+				-- Soft ground shadow under each parked car
+				local csh = factory.create("#shadow_factory", vmath.vector3(cs.x - 0.5, 0.032, cs.z + 0.8), vmath.quat_rotation_x(-math.pi * 0.5), nil, vmath.vector3(2.8, 5.4, 1.0))
+				if csh then
+					go.set(msg.url(nil, csh, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 0.68))
+					table.insert(self.level_props, csh)
+				end
+			end
+		end
 	end
 
 	-- Spawn realistic tapered evergreen pine trees
 	if range_data.TREES then
 		for _, tr in ipairs(range_data.TREES) do
 			local s = tr.shade
-			local trunk_id = factory.create("#pine_trunk_factory", vmath.vector3(tr.cx, 0.0, tr.cz), nil, nil, vmath.vector3(tr.trunk_w, tr.trunk_h, tr.trunk_w))
+			local trunk_h = tr.trunk_h * 0.68
+			local trunk_id = factory.create("#pine_trunk_factory", vmath.vector3(tr.cx, 0.0, tr.cz), nil, nil, vmath.vector3(tr.trunk_w, trunk_h, tr.trunk_w))
 			if trunk_id then
 				go.set(msg.url(nil, trunk_id, "model"), "tint", vmath.vector4(0.30 * s, 0.21 * s, 0.13 * s, 1.0))
 				table.insert(self.level_props, trunk_id)
@@ -102,7 +409,11 @@ local function spawn_level(self, level_num)
 	end
 
 	-- Spawn AI enemies or Level 1 ringed competition targets
-	for _, e in ipairs(range_data.ENEMIES) do
+	for idx, e in ipairs(range_data.ENEMIES) do
+		if not e.is_target and level_num == 2 and (idx % 2 == 0) then
+			e.vertical_peek = true
+			e.x = e.peek_x
+		end
 		if e.is_target then
 			-- Black cylindrical support post extending all the way to the ground (y = 0)
 			local post_bot = 0.0
@@ -181,6 +492,16 @@ local function spawn_level(self, level_num)
 				e.glint_id = glint_id
 				e.glint_timer = 0.8 + math.random() * 1.4
 			end
+			-- Cast ground shadow for targets/enemies (offset opposite the sun)
+			local es_x = e.x + sh_dx * e.y
+			local es_z = e.z + sh_dz * e.y
+			local es_w = e.is_target and 2.1 or 0.9
+			local es_d = e.is_target and 1.8 or 1.4
+			local esid = factory.create("#shadow_factory", vmath.vector3(es_x, 0.029, es_z), flat_rot, nil, vmath.vector3(es_w, es_d, 1.0))
+			if esid then
+				go.set(msg.url(nil, esid, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 0.62))
+				table.insert(self.level_props, esid)
+			end
 		end
 	end
 end
@@ -190,8 +511,34 @@ function init(self)
 	self.next_level_timer = 0.0
 	spawn_level(self, range_data.level)
 
+	-- Spawn real alpha-cutout grass tufts that sway with the wind (wind indicators)
+	self.grass_tufts = {}
+	if range_data.GRASS then
+		for _, g in ipairs(range_data.GRASS) do
+			local rot_a = vmath.quat_rotation_y(math.random() * math.pi)
+			local rot_b = vmath.quat_rotation_y(math.pi * 0.5) * rot_a
+			local tint = vmath.vector4(g.s, g.s * 1.02, g.s * 0.90, 1.0)
+			local id_a = factory.create("#grass_factory", vmath.vector3(g.x, g.h * 0.5, g.z), rot_a, nil, vmath.vector3(g.w, g.h, 1.0))
+			if id_a then
+				go.set(msg.url(nil, id_a, "model"), "tint", tint)
+				table.insert(self.grass_tufts, id_a)
+			end
+			local id_b = factory.create("#grass_factory", vmath.vector3(g.x, g.h * 0.5, g.z), rot_b, nil, vmath.vector3(g.w, g.h, 1.0))
+			if id_b then
+				go.set(msg.url(nil, id_b, "model"), "tint", tint)
+				table.insert(self.grass_tufts, id_b)
+			end
+			-- Soft ground shadow under each grass tuft offset along the sun direction
+			local gsid = factory.create("#shadow_factory", vmath.vector3(g.x - 0.16, 0.024, g.z + 0.24), vmath.quat_rotation_x(-math.pi * 0.5), nil, vmath.vector3(g.w * 1.15, g.w * 0.95, 1.0))
+			if gsid then
+				go.set(msg.url(nil, gsid, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 0.42))
+			end
+		end
+	end
+
 	-- Spawn wind flags along the street (-18m near player and -250m downrange)
 	self.flags = {}
+	self.flag_poles = {}
 	self.flag_time = 0.0
 	local flag_spots = {
 		vmath.vector3(-9.0, 0.0, -18.0),
@@ -205,6 +552,7 @@ function init(self)
 		local pole_h = 4.2
 		local pole_id = factory.create("#prop_factory", vmath.vector3(pos.x, pole_h * 0.5, pos.z), nil, nil, vmath.vector3(0.08, pole_h, 0.08))
 		go.set(msg.url(nil, pole_id, "model"), "tint", vmath.vector4(0.25, 0.28, 0.32, 1.0))
+		table.insert(self.flag_poles, pole_id)
 		-- Register collision box around the flag mast so bullets/raycasts/player collide with it
 		table.insert(range_data.BLOCKS, {
 			cx = pos.x,
@@ -220,12 +568,16 @@ function init(self)
 		table.insert(self.flags, flag_id)
 	end
 
+	-- Spawn billboarded sun with atmospheric halo in the upper-right sky
+	local sun_dir = vmath.normalize(vmath.vector3(0.45, 0.42, -0.78))
+	factory.create("#sun_factory", sun_dir * 860.0, nil, nil, vmath.vector3(190.0, 190.0, 1.0))
+
 	-- Spawn multi-puff 3D clouds in the sky
 	self.clouds = {}
 	math.randomseed(1337)
 	for i = 1, 18 do
 		local cx = (math.random() - 0.5) * 320.0
-		local cy = 62.0 + math.random() * 48.0
+		local cy = 175.0 + math.random() * 55.0
 		local cz = -60.0 - math.random() * 880.0
 		local puffs = 3 + math.random(0, 2)
 		for p = 1, puffs do
@@ -239,7 +591,12 @@ function init(self)
 			if cid then
 				local shade = 0.94 + math.random() * 0.06
 				go.set(msg.url(nil, cid, "model"), "tint", vmath.vector4(shade, shade + 0.01, 1.0, 1.0))
-				table.insert(self.clouds, { id = cid, x = cx + ox, y = cy + oy, z = cz + oz })
+				-- Soft drifting cloud shadow projected onto the ground below (amplified for readability)
+				local sh_id = factory.create("#shadow_factory", vmath.vector3(cx + ox - 18.0, 0.032, cz + oz + 32.0), vmath.quat_rotation_x(-math.pi * 0.5), nil, vmath.vector3(sx * 2.8, sz * 3.0, 1.0))
+				if sh_id then
+					go.set(msg.url(nil, sh_id, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 0.62))
+				end
+				table.insert(self.clouds, { id = cid, shadow_id = sh_id, x = cx + ox, y = cy + oy, z = cz + oz })
 			end
 		end
 	end
@@ -247,7 +604,11 @@ end
 
 local function update_enemies(dt)
 	local alive_count = 0
-	for _, e in ipairs(range_data.ENEMIES) do
+	for idx, e in ipairs(range_data.ENEMIES) do
+		if not e.is_target and level_num == 2 and (idx % 2 == 0) then
+			e.vertical_peek = true
+			e.x = e.peek_x
+		end
 		if e.alive then
 			if not e.is_decoy then
 				alive_count = alive_count + 1
@@ -263,14 +624,28 @@ local function update_enemies(dt)
 					e.state_timer = e.peeking and e.peek_dur or e.hide_dur
 				end
 
-				local target_x = e.peeking and e.peek_x or e.hide_x
-				local dx = target_x - e.x
-				local move_spd = e.alert_timer > 0.0 and 5.0 or 3.2
-				if math.abs(dx) > 0.02 then
-					local step = math.min(math.abs(dx), move_spd * dt)
-					e.x = e.x + (dx > 0 and step or -step)
+				if e.vertical_peek then
+					-- Crouch down below the windowsill and pop back up vertically
+					e.x = e.peek_x
+					local target_y = e.peeking and e.base_y or (e.base_y - 1.25)
+					local dy = target_y - e.y
+					local move_spd = e.alert_timer > 0.0 and 4.5 or 2.8
+					if math.abs(dy) > 0.02 then
+						local step = math.min(math.abs(dy), move_spd * dt)
+						e.y = e.y + (dy > 0 and step or -step)
+					else
+						e.y = target_y
+					end
 				else
-					e.x = target_x
+					local target_x = e.peeking and e.peek_x or e.hide_x
+					local dx = target_x - e.x
+					local move_spd = e.alert_timer > 0.0 and 5.0 or 3.2
+					if math.abs(dx) > 0.02 then
+						local step = math.min(math.abs(dx), move_spd * dt)
+						e.x = e.x + (dx > 0 and step or -step)
+					else
+						e.x = target_x
+					end
 				end
 			end
 
@@ -383,9 +758,13 @@ function update(self, dt)
 	if self.flag_strength == nil then
 		self.flag_strength = target_strength
 		self.flag_yaw = target_yaw
+		self.grass_wx = wx
+		self.grass_wz = wz
 	end
 	local blend = 1.0 - math.exp(-dt * 0.75)
 	self.flag_strength = self.flag_strength + (target_strength - self.flag_strength) * blend
+	self.grass_wx = self.grass_wx + (wx - self.grass_wx) * blend
+	self.grass_wz = self.grass_wz + (wz - self.grass_wz) * blend
 	-- Shortest-angle wrap so the flag never spins the long way around when wind reverses
 	local dyaw = (target_yaw - self.flag_yaw + math.pi) % (2.0 * math.pi) - math.pi
 	self.flag_yaw = self.flag_yaw + dyaw * blend
@@ -398,24 +777,53 @@ function update(self, dt)
 		go.set(msg.url(nil, flag_id, "model"), "uv_scale", vmath.vector4(self.flag_time, strength, 0.0, 0.0))
 	end
 
-	-- Sway pine tree tips smoothly with the live wind
-	if self.tree_canopies then
-		local lean_x = -wx * 0.0085
-		local lean_z =  wz * 0.0085
-		for _, tc in ipairs(self.tree_canopies) do
-			local gust = 0.75 + 0.35 * math.sin(self.flag_time * (1.2 + strength * 1.4) + tc.phase)
-			local rz = lean_x * gust
-			local rx = lean_z * gust
-			go.set_rotation(vmath.quat_rotation_z(rz) * vmath.quat_rotation_x(rx), tc.id)
+	-- Bend grass tufts smoothly along the live wind vector as subtle wind indicators for the sniper
+	if self.grass_tufts then
+		local wind_vec = vmath.vector4(self.flag_time, self.grass_wx, self.grass_wz, strength)
+		for _, gid in ipairs(self.grass_tufts) do
+			go.set(msg.url(nil, gid, "model"), "uv_scale", wind_vec)
 		end
 	end
 
-	-- Drift clouds gently with the wind
+	-- Bend pine tree canopies smoothly as a function of height from the ground
+	if self.tree_canopies then
+		local wind_vec = vmath.vector4(self.flag_time, self.grass_wx, self.grass_wz, strength)
+		for _, tc in ipairs(self.tree_canopies) do
+			go.set(msg.url(nil, tc.id, "model"), "uv_scale", wind_vec)
+		end
+	end
+
+	-- Cycle traffic lights realistically: red (12s) -> green (12s) -> yellow (3s) -> repeat
+	if self.traffic_lights then
+		for _, tl in ipairs(self.traffic_lights) do
+			local cyc = (self.flag_time + tl.phase) % 27.0
+			local r_col = (cyc < 12.0) and vmath.vector4(3.2, 0.20, 0.15, 1.0) or vmath.vector4(0.28, 0.06, 0.06, 1.0)
+			local g_col = (cyc >= 12.0 and cyc < 24.0) and vmath.vector4(0.25, 3.0, 0.65, 1.0) or vmath.vector4(0.06, 0.24, 0.10, 1.0)
+			local y_col = (cyc >= 24.0) and vmath.vector4(3.2, 2.5, 0.25, 1.0) or vmath.vector4(0.26, 0.22, 0.06, 1.0)
+			go.set(msg.url(nil, tl.r, "model"), "tint", r_col)
+			go.set(msg.url(nil, tl.y, "model"), "tint", y_col)
+			go.set(msg.url(nil, tl.g, "model"), "tint", g_col)
+		end
+	end
+	-- Pulse rooftop antenna warning beacons like real aviation obstruction lights
+	if self.beacons then
+		for _, bc in ipairs(self.beacons) do
+			local p = 0.5 + 0.5 * math.sin(self.flag_time * 3.2 + bc.phase)
+			local glow = 0.25 + 3.6 * (p ^ 2.5)
+			local s = 0.85 + 0.65 * (p ^ 2.5)
+			go.set(msg.url(nil, bc.id, "model"), "tint", vmath.vector4(glow, glow * 0.10, glow * 0.08, 1.0))
+			go.set_scale(vmath.vector3(s, s, s), bc.id)
+		end
+	end
+	-- Drift clouds (and their ground shadows) steadily in one direction regardless of wind
 	for _, c in ipairs(self.clouds) do
-		c.x = c.x + (wx * 0.35 + 0.4) * dt
+		c.x = c.x + 2.4 * dt
 		if c.x > 200.0 then c.x = -200.0 end
 		if c.x < -200.0 then c.x = 200.0 end
 		go.set_position(vmath.vector3(c.x, c.y, c.z), c.id)
+		if c.shadow_id then
+			go.set_position(vmath.vector3(c.x - 18.0, 0.032, c.z + 32.0), c.shadow_id)
+		end
 	end
 
 	-- Drift forest wind particles (leaves/dust) with live wind

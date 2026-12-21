@@ -94,9 +94,9 @@ embedded_instances {
     w: 0.7071068
   }
   scale3 {
-    x: 0.075
-    y: 0.075
-    z: 0.075
+    x: 0.095
+    y: 0.092
+    z: 0.105
   }
 }
 embedded_instances {
@@ -107,10 +107,14 @@ embedded_instances {
   "  data: \"mesh: \\\"/assets/meshes/box.glb\\\"\\n"
   "materials {\\n"
   "  name: \\\"default\\\"\\n"
-  "  material: \\\"/assets/materials/world3d.material\\\"\\n"
+  "  material: \\\"/assets/materials/terrain3d.material\\\"\\n"
   "  textures {\\n"
   "    sampler: \\\"tex0\\\"\\n"
-  "    texture: \\\"/assets/textures/grid.png\\\"\\n"
+  "    texture: \\\"/assets/textures/ground_grass.png\\\"\\n"
+  "  }\\n"
+  "  textures {\\n"
+  "    sampler: \\\"tex1\\\"\\n"
+  "    texture: \\\"/assets/textures/dirt_path.png\\\"\\n"
   "  }\\n"
   "}\\n"
   "create_go_bones: false\\n"
@@ -119,7 +123,7 @@ embedded_instances {
   ""
   position {
     x: 0.0
-    y: -0.5
+    y: -0.65
     z: -560.0
   }
   scale3 {
@@ -246,6 +250,72 @@ embedded_instances {
   "  id: \"glint_factory\"\n"
   "  type: \"factory\"\n"
   "  data: \"prototype: \\\"/main/scope_glint.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"grass_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/grass_tuft.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"barrier_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/concrete_barrier.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"wood_post_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/wood_post.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"canopy_roof_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/canopy_roof.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"sun_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/sun_disc.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"shadow_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/ground_shadow.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"ammo_crate_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/ammo_crate.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"bldg_glass_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/bldg_glass.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"bldg_concrete_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/bldg_concrete.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"car_body_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/car_body.go\\\"\\n"
+  "\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"lens_factory\"\n"
+  "  type: \"factory\"\n"
+  "  data: \"prototype: \\\"/main/gib_sphere.go\\\"\\n"
   "\"\n"
   "}\n"
   ""

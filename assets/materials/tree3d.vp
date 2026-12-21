@@ -1,0 +1,43 @@
+uniform highp mat4 mtx_world;
+uniform highp mat4 mtx_worldview;
+uniform highp mat4 mtx_proj;
+uniform highp mat4 mtx_normal;
+uniform mediump vec4 uv_scale;
+
+attribute highp vec4 position;
+attribute mediump vec2 texcoord0;
+attribute mediump vec3 normal;
+
+varying highp vec4 var_position;
+varying mediump vec3 var_normal;
+varying mediump vec2 var_texcoord0;
+
+void main()
+{
+    // uv_scale = (time, wind_x, wind_z, wind_strength)
+    float t = uv_scale.x;
+    float wx = uv_scale.y;
+    float wz = uv_scale.z;
+    float strength = uv_scale.w;
+
+    // Height-based bend: lower canopy stays stiff, upper segments arc smoothly in the wind like grass
+    float h = clamp(position.y, 0.0, 1.0);
+    float bend = pow(h, 1.8);
+
+    vec3 ax_x = normalize(mtx_world[0].xyz);
+    vec3 ax_z = normalize(mtx_world[2].xyz);
+    // Steady bend directly proportional to the wind vector components (no back-and-forth sway)
+    vec3 wind_world = vec3(wx, 0.0, wz) * 0.055;
+
+    vec3 local_pos = position.xyz;
+    local_pos.x += dot(wind_world, ax_x) * bend;
+    local_pos.z += dot(wind_world, ax_z) * bend;
+    // Slight vertical droop as the upper tree bends over
+    local_pos.y -= clamp(length(vec2(wx, wz)) * 0.010, 0.0, 0.12) * bend;
+
+    vec4 p = mtx_worldview * vec4(local_pos, 1.0);
+    var_position = p;
+    var_texcoord0 = texcoord0;
+    var_normal = normalize((mtx_normal * vec4(normal, 0.0)).xyz);
+    gl_Position = mtx_proj * p;
+}
