@@ -11,6 +11,12 @@ local function clear_level_objects(self)
 	self.tree_canopies = {}
 	self.beacons = {}
 	self.traffic_lights = {}
+	if self.base_flags then
+		self.flags = {}
+		for i, fid in ipairs(self.base_flags) do
+			self.flags[i] = fid
+		end
+	end
 end
 
 local function spawn_level(self, level_num)
@@ -46,6 +52,20 @@ local function spawn_level(self, level_num)
 		end
 	else
 		go.set("/ground#model", "tint", vmath.vector4(0.92, 0.94, 0.88, 1.0)) -- Natural grass/dirt ground texture
+		if self.flags and self.flag_poles then
+			local ground_spots = {
+				vmath.vector3(-9.0, 0.0, -18.0),
+				vmath.vector3( 9.5, 0.0, -250.0),
+			}
+			for i, gp in ipairs(ground_spots) do
+				if self.flag_poles[i] then
+					go.set_position(vmath.vector3(gp.x, 2.1, gp.z), self.flag_poles[i])
+				end
+				if self.flags[i] then
+					go.set_position(vmath.vector3(gp.x, 3.85, gp.z), self.flags[i])
+				end
+			end
+		end
 	end
 
 	-- Shadow projection direction opposite our upper-right sky sun (0.45, 0.42, -0.78)
@@ -566,6 +586,10 @@ function init(self)
 		local flag_id = factory.create("#flag_factory", vmath.vector3(pos.x, pole_h - 0.35, pos.z), nil, nil, vmath.vector3(1.4, 0.7, 1.0))
 		go.set(msg.url(nil, flag_id, "model"), "tint", vmath.vector4(1.0, 1.0, 1.0, 1.0))
 		table.insert(self.flags, flag_id)
+	end
+	self.base_flags = {}
+	for i, fid in ipairs(self.flags) do
+		self.base_flags[i] = fid
 	end
 
 	-- Spawn billboarded sun with atmospheric halo in the upper-right sky

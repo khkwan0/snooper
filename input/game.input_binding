@@ -91,11 +91,11 @@ key_trigger {
   action: "unlock_cursor"
 }
 key_trigger {
-  input: KEY_LBRACKET
+  input: KEY_COMMA
   action: "prev_level"
 }
 key_trigger {
-  input: KEY_RBRACKET
+  input: KEY_PERIOD
   action: "next_level"
 }
 key_trigger {

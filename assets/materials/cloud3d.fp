@@ -6,17 +6,18 @@ varying mediump vec3 var_world_normal;
 uniform lowp vec4 tint;
 
 // Compact 3D value noise + FBM for seamless volumetric cloud wisps
-float hash3(vec3 p)
+// Safe for WebGL mediump/highp: avoids >65504 overflow in hash3
+highp float hash3(highp vec3 p)
 {
-    p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
 }
 
-float noise3(vec3 x)
+highp float noise3(highp vec3 x)
 {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
+    highp vec3 i = floor(x);
+    highp vec3 f = fract(x);
     f = f * f * (3.0 - 2.0 * f);
 
     return mix(
@@ -28,10 +29,10 @@ float noise3(vec3 x)
     );
 }
 
-float fbm(vec3 p)
+highp float fbm(highp vec3 p)
 {
-    float v = 0.0;
-    float a = 0.5;
+    highp float v = 0.0;
+    highp float a = 0.5;
     for (int i = 0; i < 4; i++) {
         v += a * noise3(p);
         p = p * 2.03 + vec3(13.1, 7.7, 5.3);
