@@ -230,7 +230,7 @@ function on_message(self, message_id, message, sender)
 
 		local braced_txt = message.braced and "  [BRACED]" or ""
 		local info = string.format(
-			"LVL %d ([ / ])%s\nRange (T): %s  |  Muzzle Vel: %d m/s\nWind (F): %s%s\nKill Cam (K): %s  |  Cursor: %s  |  Invert Y: %s (I)",
+			"LVL %d (, / .)%s\nRange (T): %s  |  Muzzle Vel: %d m/s\nWind (F): %s%s\nKill Cam (K): %s  |  Cursor: %s  |  Invert Y: %s (I)",
 			message.level or 1,
 			braced_txt,
 			message.rangefinder or "--",
